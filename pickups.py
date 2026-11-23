@@ -7,7 +7,8 @@ when due, with the light flash. A hard stop repeats after it's due, for half an 
 drop-off, with its own look and sound, every 10 minutes for an hour until it's confirmed come in
 (pickupsync.arrive) or cleared. The ring counts down
 from ring_from minutes out (None: from the start). A staged timer runs its labelled stages back to
-back on the clock's own multi-interval timer, and only alerts at the end.
+back on the clock's own multi-interval timer, and only alerts at the end. A timer or staged timer
+comes off the unread list by itself TIMER_CLEAR_MINUTES after it rang; the others stay until cleared.
 """
 import asyncio
 import datetime
@@ -32,6 +33,10 @@ KINDS = {
     "checkin": {"label": "", "look": {"color": "SkyBlue", "anim": "Pulse"}, "warn": (), "ring_from": None,
                 "repeat_minutes": 10, "repeats": 12, "due_sound": "Shine"},
 }
+# a finished timer stays this long after it rang (Greg, 2026-11-23: "five to ten minutes"), so at least
+# one replay pass (every 5 min) shows it again, then it's gone; pickups, stops and check-ins stay
+TIMER_CLEAR_MINUTES = 10
+SELF_CLEARING = ("timer", "stages")
 MAX_STAGES = 20  # the clock refuses a Timer with more intervals (0x87, firmware 1.6.7)
 MAX_STAGE_S = MAX_RUN_S = 24 * 3600
 MAX_TIMER_BYTES = 500  # one Bluetooth write carries at most 512
@@ -124,7 +129,7 @@ def schedule(item, due):
     left = due - time.time()
     item.update(due=due, text=text_of({**item, "due": due}),
                 fired=[w for w in spec["warn"] if left <= (w + 1) * 60])
-    for key in ("done", "repeated", "ringing", "ring_due", "ring_text"):
+    for key in ("done", "done_at", "repeated", "ringing", "ring_due", "ring_text"):
         item.pop(key, None)
 
 
@@ -295,13 +300,21 @@ def next_stage(item, spec, now):
         # come up late (the bridge was down): the repeats already missed are skipped, not fired in a burst
         every = spec.get("repeat_minutes")
         missed = min(spec.get("repeats", 0), int((now - due) // (every * 60))) if every else 0
-        item["done"], item["repeated"] = True, missed
+        item["done"], item["done_at"], item["repeated"] = True, now, missed
         return "NOW", item.get("sound") or spec.get("due_sound", ALERT["sound"])
     every = spec.get("repeat_minutes")
     if every and item["repeated"] < spec["repeats"] and now >= due + (item["repeated"] + 1) * every * 60:
         item["repeated"] += 1
         return "NOW", item.get("sound") or spec.get("due_sound", ALERT["sound"])
     return None
+
+
+def finished(item, now):
+    """A timer or staged timer that rang TIMER_CLEAR_MINUTES ago: time it left the unread list. Timed from
+    its ring, so one that rang late (the bridge was down) still stays the full while; one that rang
+    before done_at was kept is timed from its due time."""
+    return (item.get("kind") in SELF_CLEARING and item.get("done")
+            and now >= item.get("done_at", item["due"]) + TIMER_CLEAR_MINUTES * 60)
 
 
 def pause(clock, now):
@@ -319,6 +332,10 @@ async def watch(clock):
             if not item.get("due") or item.get("kind") not in KINDS:
                 continue
             spec = KINDS[item["kind"]]
+            if finished(item, now):  # off the list, so the replay stops showing it
+                clock.unread.clear(item["id"])
+                log.info("%s cleared itself: %s", spec["label"], item["text"])
+                continue
             await start_ring(clock, item)
             owed = next_stage(item, spec, now)
             clock.unread._save()
