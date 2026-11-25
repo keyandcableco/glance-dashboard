@@ -33,6 +33,7 @@ import shopapp
 import statusring
 import clockvoice
 import config
+import losttime
 import mailwatch
 import notes
 import nudges
@@ -92,6 +93,7 @@ def on_read(characteristic, **kwargs):
     uuid = str(characteristic.uuid).lower()
     if uuid == CTS_CURRENT_TIME:
         log.info("clock read the time")
+        losttime.time_read()
         return current_time_bytes()
     if uuid == CTS_LOCAL_TIME_INFO:
         return local_time_info_bytes()
@@ -332,6 +334,14 @@ class Clock:
         async with self.lock:
             settings.ParseFromString(await self.client.read_gatt_char(CHAR))
         return settings
+
+    async def read_state(self):
+        """The clock's State flags (PROTOCOL.md) as a number: 16 bits, little-endian."""
+        if not self.connected:
+            raise ConnectionError("clock not connected")
+        async with self.lock:
+            data = await self.client.read_gatt_char(losttime.STATE_CHAR)
+        return int.from_bytes(bytes(data[:2]), "little")
 
     async def update_settings(self, brightness=None, night_mode=None, dnd=None, dnd_from=None, dnd_till=None):
         """Change only the given settings. brightness 0-255 is the low byte of displayBrightness (0 = auto)."""
@@ -1014,7 +1024,8 @@ async def main():
         clock.claude_tracker = claudeface.tracker(c)
         clock.calendars = calendars.Calendars(name, c)
         clock.message = ringwords.Message(name)
-        watchers = {"connection": clock.keep_connected, "resync": clock.resync, "replay": lambda clock=clock: unread.replay(clock),
+        watchers = {"connection": clock.keep_connected, "resync": clock.resync, "lost time": lambda clock=clock: losttime.watch(clock),
+                    "replay": lambda clock=clock: unread.replay(clock),
                     "pickups": lambda clock=clock: pickups.watch(clock), "nudges": lambda clock=clock: nudges.watch(clock),
                     "ring": lambda clock=clock: statusring.watch(clock), "schedule": lambda clock=clock: schedulering.watch(clock),
                     "animation": lambda clock=clock: animscreen.watch(clock),

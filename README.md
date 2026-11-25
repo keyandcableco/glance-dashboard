@@ -228,6 +228,11 @@ The full reference, with every command, error code and setting found so far, is 
   bridge drops its link once after a daylight-saving change (between 3:30 and 6 that night) and
   reconnects to set the time. It used to do this every night, until a drop left the shop clock
   switched off.
+- A clock that restarts can come back with the wrong time. If that time falls in its quiet hours, it
+  shows only critical notices and looks frozen. `losttime.py` reads the clock's State every 5 minutes:
+  do-not-disturb on while the bridge's time is well outside the quiet hours, on two checks in a row,
+  and the bridge has systemd restart it, then drops the link once so the clock reads the time again.
+  At most one fix every 2 hours and 3 a day.
 - A short-lived second BLE client to the same clock (a one-off script like `set_setting.py`) drops the
   bridge's link when it disconnects; the bridge reconnects within seconds.
 
@@ -235,7 +240,7 @@ The full reference, with every command, error code and setting found so far, is 
 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
 `textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `unread.py` · `nudges.py` ·
-`notes.py` · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
+`notes.py` · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
 `set_setting.py` · `contrib/` · `PROTOCOL.md` the protocol reference
 
 ## License
