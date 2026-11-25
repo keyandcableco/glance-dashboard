@@ -32,7 +32,7 @@ The clock is also a client: when it connects, it reads the Current Time Service 
 resync the clock's time; disconnecting and reconnecting does (seen). While reading works it reads again
 about every hour over the link (seen). Each bridge restart over a link that stayed up stopped those reads
 (three times; one plain drop did too), and later reconnects brought them back once in nine; restarting the
-bridge and dropping the link 10-25 s after it was back did, both times it was tried (seen). The clock exposes no time of its own, but a
+bridge and dropping the link 10-25 s after it was back did, each of the three times it was tried (seen). The clock exposes no time of its own, but a
 clock whose time is wrong shows it in the State flags when that time falls in its quiet hours: 0x0010 set
 with `permanentDND` off, outside the quiet hours by the central's time (seen).
 

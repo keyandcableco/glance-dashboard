@@ -228,11 +228,15 @@ The full reference, with every command, error code and setting found so far, is 
   bridge drops its link once after a daylight-saving change (between 3:30 and 6 that night) and
   reconnects to set the time. It used to do this every night, until a drop left the shop clock
   switched off.
+- The clock reads the bridge's time on connecting and then about hourly, but a bridge restart over
+  a link that stays up stops those reads. So after every start the bridge drops each clock's link
+  once, about 10 seconds after it's back, unless the clock has read the time by then: not during an
+  alert or countdown, and at most 3 drops an hour and 8 a day per clock (`losttime.py`).
 - A clock that restarts can come back with the wrong time. If that time falls in its quiet hours, it
   shows only critical notices and looks frozen. `losttime.py` reads the clock's State every 5 minutes:
   do-not-disturb on while the bridge's time is well outside the quiet hours, on two checks in a row,
-  and the bridge has systemd restart it, then drops the link once so the clock reads the time again.
-  At most one fix every 2 hours and 3 a day.
+  and the bridge has systemd restart it; the drop after the start then makes the clock read the time
+  again. At most one fix every 2 hours and 3 a day.
 - A short-lived second BLE client to the same clock (a one-off script like `set_setting.py`) drops the
   bridge's link when it disconnects; the bridge reconnects within seconds.
 

@@ -1024,7 +1024,8 @@ async def main():
         clock.claude_tracker = claudeface.tracker(c)
         clock.calendars = calendars.Calendars(name, c)
         clock.message = ringwords.Message(name)
-        watchers = {"connection": clock.keep_connected, "resync": clock.resync, "lost time": lambda clock=clock: losttime.watch(clock),
+        watchers = {"connection": clock.keep_connected, "resync": clock.resync,
+                    "start drop": lambda clock=clock: losttime.after_start(clock), "lost time": lambda clock=clock: losttime.watch(clock),
                     "replay": lambda clock=clock: unread.replay(clock),
                     "pickups": lambda clock=clock: pickups.watch(clock), "nudges": lambda clock=clock: nudges.watch(clock),
                     "ring": lambda clock=clock: statusring.watch(clock), "schedule": lambda clock=clock: schedulering.watch(clock),

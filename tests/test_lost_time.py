@@ -1,4 +1,5 @@
-"""A clock that lost its time is caught by its State and fixed by a glanced restart and one dropped link.
+"""The link dropped once after each glanced start so the clock keeps reading our time, and a clock that lost
+its time caught by its State and fixed by a glanced restart.
 
     .venv/bin/python -m unittest discover -s tests
 """
@@ -101,13 +102,17 @@ class Link:
             self.on_drop(self)
 
 
+def reads_on_reconnect(link):
+    losttime.time_read()
+
+
 class StandIn:
     """What losttime and statusring.busy use of glanced's Clock."""
-    def __init__(self, bits=0x0010, s=None):
+    def __init__(self, bits=0x0010, s=None, on_drop=None):
         self.name = "test"
         self.bits = bits
         self.s = s or settings()
-        self.client = Link()
+        self.client = Link(on_drop)
         self.unread = types.SimpleNamespace(items=[])
         self.ring = None
         self.last_alert = 0.0
@@ -132,8 +137,8 @@ class Base(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.state_file = Path(folder.name) / "losttime.json"
         for name, value in {"STATE": self.state_file, "CHECK_S": 0.01, "DROP_AFTER_S": 0.05, "READ_WAIT_S": 0.3,
-                            "POLL_S": 0.01, "_state": None, "last_read": 0.0, "watched": [],
-                            "local_now": lambda: AT_6PM}.items():
+                            "POLL_S": 0.01, "_state": None, "last_read": 0.0, "started": time.monotonic() - 1,
+                            "watched": [], "settled": set(), "local_now": lambda: AT_6PM}.items():
             patcher = mock.patch.object(losttime, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -156,19 +161,36 @@ class Base(unittest.TestCase):
                 task.cancel()
         asyncio.run(go())
 
+    def after_start(self, clock, *steps, timeout=5):
+        """Run after_start() to its end; steps are (seconds, check) run in turn while it runs."""
+        async def go():
+            task = asyncio.create_task(losttime.after_start(clock))
+            try:
+                for seconds, check in steps:
+                    await asyncio.sleep(seconds)
+                    check()
+                await asyncio.wait_for(task, timeout)
+            finally:
+                task.cancel()
+        asyncio.run(go())
+
     def saved(self):
         return json.loads(self.state_file.read_text())
 
 
 class Watch(Base):
-    def test_lost_on_two_checks_restarts_once_and_leaves_a_marker(self):
+    def setUp(self):
+        super().setUp()
+        losttime.settled.add("test")  # the drop after this glanced's start is done
+
+    def test_lost_on_two_checks_restarts_once(self):
         clock = StandIn()
         self.watch(clock, (0.3, lambda: None))
         self.assertEqual(self.restarts, 1)
         self.assertEqual(self.reads_at_restart, [2])  # the link's first check skipped, then two in a row
         saved = self.saved()
         self.assertEqual(len(saved["tries"]), 1)
-        self.assertEqual(saved["pending"]["test"]["dropped"], False)
+        self.assertNotIn("pending", saved)  # the new glanced drops the link without a marker
 
     def test_not_lost(self):
         clock = StandIn(bits=0x6204)
@@ -216,8 +238,15 @@ class Watch(Base):
             self.watch(StandIn(), (0.2, lambda: self.assertEqual(self.restarts, 0)),
                        (0.3, lambda: self.assertEqual(self.restarts, 1)))
 
+    def test_waits_for_the_drop_after_the_start(self):  # a restart before it would bring no drop either
+        losttime.settled.discard("test")
+        with self.assertLogs("glanced.losttime", "WARNING") as logs:
+            self.watch(StandIn(), (0.3, lambda: None))
+        self.assertEqual(self.restarts, 0)
+        self.assertEqual(sum("still to come" in line for line in logs.output), 1)
+
     def test_holds_off_an_hour_after_a_fix_and_says_so_once(self):
-        self.state_file.write_text(json.dumps({"tries": [time.time() - 3600], "pending": {}}))
+        self.state_file.write_text(json.dumps({"tries": [time.time() - 3600]}))
         clock = StandIn()
         with self.assertLogs("glanced.losttime", "WARNING") as logs:
             self.watch(clock, (0.3, lambda: None))
@@ -237,87 +266,132 @@ class Watch(Base):
         self.assertEqual(self.restarts, 1)
         self.assertEqual(len(self.saved()["tries"]), 3)
 
-    def test_a_failed_restart_takes_the_marker_back_but_counts(self):
+    def test_a_failed_restart_still_counts(self):
         self.restart_ok = False
         self.watch(StandIn(), (0.3, lambda: None))
         self.assertEqual(self.restarts, 1)
-        saved = self.saved()
-        self.assertEqual(saved["pending"], {})
-        self.assertEqual(len(saved["tries"]), 1)
+        self.assertEqual(len(self.saved()["tries"]), 1)
+
+    def test_no_restart_when_the_try_cant_be_saved(self):  # else it could restart every few minutes
+        with mock.patch.object(losttime, "STATE", self.state_file.parent / "missing" / "losttime.json"):
+            self.watch(StandIn(), (0.3, lambda: None))
+        self.assertEqual(self.restarts, 0)
 
 
-class Finish(Base):
-    def pending(self, age=1.0, dropped=False):
-        at = time.time() - age
-        self.state_file.write_text(json.dumps({"tries": [at], "pending": {"test": {"at": at, "dropped": dropped}}}))
-
-    def finish(self, clock):
-        asyncio.run(asyncio.wait_for(losttime.finish(clock), 5))
-
+class AfterStart(Base):
     def test_drops_once_and_the_clock_reads_the_time(self):
-        self.pending()
-        marked = []
+        saved_first = []
 
         def on_drop(link):
-            marked.append(self.saved()["pending"]["test"]["dropped"])
+            saved_first.append(len(self.saved()["drops"]["test"]))
             losttime.time_read()  # the clock reads our time on the reconnect
-        clock = StandIn(bits=0x6204)
-        clock.client = Link(on_drop)
+        clock = StandIn(bits=0x6204, on_drop=on_drop)
         with self.assertLogs("glanced.losttime", "INFO") as logs:
-            self.finish(clock)
+            self.after_start(clock)
         self.assertEqual(clock.client.drops, 1)
-        self.assertEqual(marked, [True])  # saved as dropped before the drop
-        self.assertEqual(self.saved()["pending"], {})
+        self.assertEqual(saved_first, [1])  # saved before the drop
+        self.assertIn("test", losttime.settled)
         self.assertTrue(any("read the time again" in line for line in logs.output), logs.output)
 
-    def test_no_drop_when_it_read_the_time_after_the_restart(self):
-        self.pending()
-        losttime.time_read()
+    def test_no_drop_when_the_clock_reads_the_time(self):
         clock = StandIn(bits=0x6204)
-        self.finish(clock)
+        self.after_start(clock, (0.02, losttime.time_read))  # inside DROP_AFTER_S of the link
         self.assertEqual(clock.client.drops, 0)
-        self.assertEqual(self.saved()["pending"], {})
+        self.assertIn("test", losttime.settled)
+        self.assertFalse(self.state_file.exists())
 
     def test_waits_for_the_link(self):
-        self.pending()
         clock = StandIn(bits=0x6204)
         clock.client = None
 
-        async def go():
-            task = asyncio.create_task(losttime.finish(clock))
-            await asyncio.sleep(0.1)
-            clock.client = Link(lambda link: losttime.time_read())
-            await asyncio.wait_for(task, 5)
-        asyncio.run(go())
+        def link():
+            self.assertFalse(self.state_file.exists())
+            clock.client = Link(reads_on_reconnect)
+        self.after_start(clock, (0.1, link))
         self.assertEqual(clock.client.drops, 1)
 
-    def test_old_or_used_marker_does_nothing(self):
-        for age, dropped in ((losttime.PENDING_S + 5, False), (1.0, True)):
-            losttime._state = None
-            self.pending(age, dropped)
-            clock = StandIn(bits=0x6204)
-            self.finish(clock)
-            self.assertEqual(clock.client.drops, 0, (age, dropped))
-            self.assertEqual(losttime.state()["pending"], {}, (age, dropped))
+    def test_a_new_link_gets_the_full_wait(self):
+        clock = StandIn(bits=0x6204)
+        first = clock.client
+
+        def relink():
+            first.is_connected = False
+            clock.client = Link(reads_on_reconnect)
+        with mock.patch.object(losttime, "DROP_AFTER_S", 0.2):
+            self.after_start(clock, (0.15, relink), (0.12, lambda: self.assertEqual(clock.client.drops, 0)))
+        self.assertEqual((first.drops, clock.client.drops), (0, 1))
+
+    def test_waits_out_an_alert(self):
+        clock = StandIn(bits=0x6204, on_drop=reads_on_reconnect)
+        clock.last_alert = time.time()
+        with mock.patch.object(statusring, "QUIET_AFTER_S", 0.3):
+            self.after_start(clock, (0.2, lambda: self.assertEqual(clock.client.drops, 0)))
+        self.assertEqual(clock.client.drops, 1)
+
+    def test_waits_out_a_countdown(self):
+        clock = StandIn(bits=0x6204, on_drop=reads_on_reconnect)
+        clock.ring = [time.time() + 0.3]
+        with mock.patch.object(statusring, "QUIET_AROUND_ALARM_S", (0, 0)):
+            self.after_start(clock, (0.2, lambda: self.assertEqual(clock.client.drops, 0)))
+        self.assertEqual(clock.client.drops, 1)
+
+    def test_three_drops_an_hour_at_most_then_it_waits_its_turn(self):
+        self.state_file.write_text(json.dumps({"drops": {"test": [time.time() - 0.1] * 3}}))
+        clock = StandIn(bits=0x6204, on_drop=reads_on_reconnect)
+        with mock.patch.object(losttime, "HOUR_S", 0.4), self.assertLogs("glanced.losttime", "INFO") as logs:
+            self.after_start(clock, (0.2, lambda: self.assertEqual(clock.client.drops, 0)))
+        self.assertEqual(clock.client.drops, 1)
+        self.assertEqual(sum("waits" in line for line in logs.output), 1)
+        self.assertEqual(len(self.saved()["drops"]["test"]), 4)
+
+    def test_eight_a_day_at_most(self):
+        now = time.time()
+        self.state_file.write_text(json.dumps({"drops": {"test": [now - h * 3600 for h in range(2, 10)]}}))
+        clock = StandIn(bits=0x6204)
+        with self.assertRaises(asyncio.TimeoutError):
+            self.after_start(clock, timeout=0.3)
+        self.assertEqual(clock.client.drops, 0)
+
+    def test_a_drop_older_than_a_day_no_longer_counts(self):
+        now = time.time()
+        old = [now - h * 3600 for h in range(2, 9)] + [now - 25 * 3600]
+        self.state_file.write_text(json.dumps({"drops": {"test": old}}))
+        clock = StandIn(bits=0x6204, on_drop=reads_on_reconnect)
+        self.after_start(clock)
+        self.assertEqual(clock.client.drops, 1)
+        self.assertEqual(len(self.saved()["drops"]["test"]), 8)
+
+    def test_drops_count_per_clock(self):
+        self.state_file.write_text(json.dumps({"drops": {"family": [time.time() - 0.1] * 3}}))
+        clock = StandIn(bits=0x6204, on_drop=reads_on_reconnect)
+        self.after_start(clock)
+        self.assertEqual(clock.client.drops, 1)
+
+    def test_no_drop_when_it_cant_be_saved(self):  # else a glanced that keeps starting again could drop every time
+        clock = StandIn(bits=0x6204)
+        with mock.patch.object(losttime, "STATE", self.state_file.parent / "missing" / "losttime.json"), \
+                self.assertLogs("glanced.losttime", "WARNING") as logs:
+            self.after_start(clock)
+        self.assertEqual(clock.client.drops, 0)
+        self.assertTrue(any("not dropping" in line for line in logs.output), logs.output)
+
+    def test_once_a_start(self):  # supervised() starts a crashed watcher again: no second drop
+        clock = StandIn(bits=0x6204)  # never reads the time
+        self.after_start(clock)
+        self.after_start(clock, timeout=0.5)
+        self.assertEqual(clock.client.drops, 1)
 
     def test_no_read_after_the_drop_is_logged(self):
-        self.pending()
         clock = StandIn(bits=0x6204)
         with self.assertLogs("glanced.losttime", "WARNING") as logs:
-            self.finish(clock)
+            self.after_start(clock)
         self.assertEqual(clock.client.drops, 1)
         self.assertTrue(any("no time read" in line for line in logs.output), logs.output)
-        self.assertEqual(self.saved()["pending"], {})
 
-    def test_gives_up_when_the_clock_never_links(self):
-        with mock.patch.object(losttime, "PENDING_S", 0.3):
-            self.pending(age=0.0)
-            clock = StandIn(bits=0x6204)
-            clock.client = None
-            with self.assertLogs("glanced.losttime", "WARNING") as logs:
-                self.finish(clock)
-        self.assertTrue(any("didn't link" in line for line in logs.output), logs.output)
-        self.assertEqual(self.saved()["pending"], {})
+    def test_a_file_from_before_still_loads(self):  # 02a1182's losttime.json had a pending marker, now unused
+        now = time.time()
+        self.state_file.write_text(json.dumps({"tries": [now - 60], "pending": {"shop": {"at": now, "dropped": False}}}))
+        self.assertEqual(losttime.state(), {"tries": [now - 60], "drops": {}})
 
 
 class Glanced(unittest.TestCase):
