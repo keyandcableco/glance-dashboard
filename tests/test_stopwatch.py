@@ -4,6 +4,7 @@
 """
 import asyncio
 import datetime
+import json
 import sys
 import tempfile
 import unittest
@@ -164,8 +165,51 @@ class Commands(unittest.TestCase):
         item, = self.clock.unread.items
         self.assertEqual((item["kind"], item["start"], item["text"], item["color"]), ("stopwatch", T0, "STOPWATCH JUST STARTED", "Google26"))
         self.assertEqual(self.clock.sent[-1], {"text": "STOPWATCH 0:00", "color": "Google26", "anim": "Wheel",
-                                               "sound": "NoneSound", "priority": "critical"})
+                                               "sound": "Rise", "priority": "critical"})  # the start sounds
         self.assertTrue(self.clock.unread.path.exists())
+        self.do("check", now=T0 + 5)
+        self.assertEqual(self.clock.sent[-1]["sound"], "NoneSound")  # asking doesn't
+
+    def test_starts_on_the_sound(self):  # its 0:00 is when the clock took the notice and sounded, not when asked
+        async def slow(**kw):
+            self.clock.sent.append(kw)
+            await asyncio.sleep(0.3)  # the link busy with another write
+        self.clock.notify = slow
+        asked = time.time()
+        self.assertEqual(asyncio.run(stopwatch.command([self.clock], self.clock, "start", "off switch")),
+                         "Started the off switch stopwatch.")
+        item, = self.clock.unread.items
+        self.assertGreaterEqual(item["start"], asked + 0.3)
+        self.assertLess(item["start"], time.time() + 0.01)
+        saved, = json.loads(self.clock.unread.path.read_text())
+        self.assertEqual(saved["start"], item["start"])  # the moved start is the one kept
+
+    def test_stopped_while_it_starts(self):  # a stop while the start notice goes keeps its time
+        async def slow(**kw):
+            self.clock.sent.append(kw)
+            if kw["sound"] == "Rise":
+                await asyncio.sleep(0.3)
+        self.clock.notify = slow
+
+        async def run():
+            starting = asyncio.create_task(stopwatch.command([self.clock], self.clock, "start"))
+            await asyncio.sleep(0.1)
+            said = await stopwatch.command([self.clock], self.clock, "stop")
+            self.assertTrue(said.startswith("Stopped the stopwatch at "), said)
+            await starting
+        asyncio.run(run())
+        item, = self.clock.unread.items
+        self.assertLess(item["start"], item["stopped"])  # not moved past its stop
+
+    def test_starts_when_asked_with_the_clock_away(self):
+        async def away(**kw):
+            raise ConnectionError("clock not connected")
+        self.clock.notify = away
+        asked = time.time()
+        asyncio.run(stopwatch.command([self.clock], self.clock, "start"))
+        item, = self.clock.unread.items
+        self.assertTrue(asked <= item["start"] <= asked + 0.2)
+        self.assertTrue(stopwatch.running(item))
 
     def test_one_per_name(self):
         self.do("start")

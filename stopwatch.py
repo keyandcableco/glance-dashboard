@@ -8,7 +8,8 @@ long it has run in whole minutes ("GLUE 23 MIN", "STOPWATCH 1 HR 5 MIN"), kept u
 panel's list and Haiku. While it runs the status ring draws only arc(): lights behind the minute hand from
 where it stood at the start, one every LED_S, a full ring an hour, and a pip on the next ring in for each
 whole hour; a text screen gives its minutes. Started, asked about or stopped, the clock shows its time to the
-second once ("GLUE 0:00", "GLUE 23:41"); the panel ticks it live.
+second once ("GLUE 0:00", "GLUE 23:41"); the start with START_SOUND, and it counts from that sound. The panel
+ticks it live.
 
 A stopped one keeps its time on the list ("GLUE 23:41") and leaves it CLEAR_MINUTES after it stopped, like a
 finished timer. A running one stays through a clear-all ("clear notifications": unread.Unread.clear) and
@@ -42,6 +43,7 @@ KIND = SOURCE = "stopwatch"
 LABEL = "STOPWATCH"
 LOOK = {"color": "Google26", "anim": "Wheel"}  # pale gold on the clock (colours.md); no other source uses it
 SHOWN = {"sound": "NoneSound", "priority": "critical"}  # like the other spoken confirmations
+START_SOUND = "Rise"  # but the start sounds, to mark 0:00 by ear (start); Rise is short, and a timer plays it when set
 CLEAR_MINUTES = 10  # as pickups.TIMER_CLEAR_MINUTES: at least one replay pass shows it stopped, then it goes
 MAX_HOURS = 24  # one left running stops itself
 CHECK_S = 20
@@ -155,24 +157,35 @@ def find(clocks, words="", stopped_too=False):
     return pool if len(pool) == 1 else []
 
 
-async def show(clock, items, now):
-    """Their times to the second on the clock, once ("GLUE 23:41"). Best effort: the reply says it anyway."""
+async def show(clock, items, now, sound=SHOWN["sound"]):
+    """Their times to the second on the clock, once ("GLUE 23:41"), silent unless given a sound. Best effort:
+    the reply says it anyway. True if the clock took it."""
     text = "  ".join(f"{label(i)} {readout(elapsed(i, now))}" for i in items)
     try:
-        await clock.notify(text=text[:120], **LOOK, **SHOWN)
+        await clock.notify(text=text[:120], **LOOK, **{**SHOWN, "sound": sound})
     except Exception as e:
         log.warning("stopwatch notice failed: %s", e)
+        return False
+    return True
 
 
 async def start(clock, name="", now=None):
-    """A new running stopwatch on this clock, shown at 0:00."""
+    """A new running stopwatch on this clock, shown at 0:00 with START_SOUND. It starts when the clock took that
+    notice, so the sound marks 0:00 (Greg, 2026-11-27: "if I'm tracking 30 seconds from an off switch, for
+    example, I press off at the correct time"): the write can wait for the link and take a second. Given a now
+    (tests), it starts then; with the clock out of reach, when it was asked."""
+    fixed = now is not None
     now = time.time() if now is None else now
     item = clock.unread.add({"text": "", **LOOK}, SOURCE)
     item.update(kind=KIND, name=clean_name(name), start=now)
     item["text"] = text_of(item, now)
     clock.unread._save()
     log.info("started: %s", label(item))
-    await show(clock, [item], now)
+    shown = await show(clock, [item], now, START_SOUND)
+    # stopped or cancelled while the notice went (a busy link): left as it is, so its time isn't lost
+    if shown and not fixed and not item.get("stopped") and any(i is item for i in clock.unread.items):
+        item["start"] = time.time()
+        clock.unread._save()
     return item
 
 
@@ -194,14 +207,16 @@ def says(item, now):
 async def command(clocks, clock, action, name="", item_id="", now=None):
     """A spoken or panel stopwatch command: "start", "check", "stop" or "cancel". Returns the reply to say.
     clocks: every clock, searched for the one meant; clock: where a new one starts. item_id (the panel)
-    picks one by its unread id instead of the name."""
+    picks one by its unread id instead of the name. now: a fixed time (tests); a new one then starts at it
+    rather than at the clock's sound."""
+    given = now
     now = time.time() if now is None else now
     name = clean_name(name)
     if action == "start":
         same = [i for _c, i in find(clocks) if (i.get("name") or "") == name]
         if same:  # said twice, or one already going: one per name
             return f"{called(same[0]).capitalize()} is already running: {spoken(elapsed(same[0], now))}."
-        item = await start(clock, name, now)
+        item = await start(clock, name, given)
         return f"Started {called(item)}."
     if action not in ("check", "stop", "cancel"):
         raise ValueError(f"a stopwatch can start, check, stop or cancel, not {action!r}")

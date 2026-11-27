@@ -50,7 +50,9 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   do too, and so do the answers to what you say or do on the panel. Everything else is held back until
   it's stopped or cancelled: what goes on the unread list (mail, follow-ups) shows in the replay after,
   and warnings, nudges and other passing alerts are skipped. Started, asked about or
-  stopped, the clock shows the time to the second once ("GLUE 23:41"); the panel ticks it live. A stopped
+  stopped, the clock shows the time to the second once ("GLUE 23:41"). The start plays the Rise sound and
+  counts from it, not from when it was asked, so you can flip a switch on the sound and time from there.
+  The panel ticks it live. A stopped
   one leaves the list 10 minutes later; a running one stays through a clear-all and stops itself after 24
   hours. One per name.
 - **Forecast graph**: the next 24 hours of humidity, temperature or chance of rain drawn around the ring
