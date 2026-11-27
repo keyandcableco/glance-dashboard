@@ -9,6 +9,7 @@
     clock, clear                                 clockvoice.py --dry-run "clock, timer 30 minutes"
     clock, family, timer 10 minutes              (a clock's name first sends it to that clock)
     clock, focus 50                              (staged: WORK 50 / BREAK 10, three rounds, ending on WORK)
+    clock, stopwatch for the glue                clock, how long's the stopwatch?   clock, stop the stopwatch
 
 Stdlib only (runs under the system python). The bridge's /voice does the work: these
 patterns first (instant), Claude Haiku for looser phrasing. The reply is printed and spoken with $GLANCE_SAY (default ~/.local/bin/say-aloud) if it exists.
@@ -181,6 +182,43 @@ def parse(text, names=()):
     return parsed
 
 
+# A stopwatch counts up: start one, ask how long it has run, stop it, cancel it. Matched before EDIT, which
+# would hand "stop the stopwatch" and "cancel the stopwatch" to Haiku. Dictation sometimes hears "stop watch".
+SW = r"stop\s*-?\s*watch"
+SW_ART = r"(?:(?:a|an|the|my|this|that|another)\s+)?(?:new\s+)?"
+SW_PRE = r"(?:(?P<pre>[a-z0-9']+(?:\s+[a-z0-9']+)?)\s+)?"  # 'glue' in 'the glue stopwatch'
+SW_FOR = r"(?:\s+(?:for|on|called|named)\s+(?:(?:the|my|a|an|this|that)\s+)?(?P<post>[a-z0-9' -]+?))?"
+SW_END = r"(?:\s+(?:now|please|again))?"
+SW_ASK = (r"(?:how long|how much time|how far|how is|what is|where is|what does|check(?:\s+on)?|show(?:\s+me)?|"
+          r"read(?:\s+me)?|tell me|give me)(?:\s+(?:has|is|was|does|did|on|it|the time on))*")
+SW_COMMANDS = [  # tried in this order: the start pattern alone would take "stop the stopwatch" as one named STOP THE
+    ("check", re.compile(rf"{SW_ASK}\s+{SW_ART}{SW_PRE}{SW}(?:es)?"
+                         r"(?:\s+(?:been|going|running|on|at|say|says|show|read|reading|now|so far|right now))*")),
+    ("cancel", re.compile(rf"(?:please\s+)?(?:cancel|clear|delete|remove|kill|reset|scrap|dismiss|forget|never ?mind|"
+                          rf"get rid of)\s+{SW_ART}{SW_PRE}{SW}{SW_FOR}{SW_END}")),
+    ("stop", re.compile(rf"(?:please\s+)?(?:stop|end|finish|halt)\s+{SW_ART}{SW_PRE}{SW}{SW_FOR}{SW_END}")),
+    ("stop", re.compile(rf"{SW_ART}{SW_PRE}{SW}\s+(?:stop|off|done|end){SW_END}")),
+    ("start", re.compile(rf"(?:please\s+)?(?:(?:start|begin|set|run|launch|open|create|add|make|get|fire up|kick off|"
+                         rf"put on|turn on)(?:\s+up)?\s+)?{SW_ART}{SW_PRE}{SW}(?:\s+(?:start|go|on))?{SW_FOR}{SW_END}")),
+]
+SW_DROP = {"a", "an", "the", "my", "this", "that", "another", "new", "please", "now", "again", "one"}
+
+
+def stopwatch_command(t):
+    """'start a stopwatch', 'stopwatch for the glue', 'how long's the stopwatch', 'stop the glue stopwatch',
+    'cancel the stopwatch' -> ("/stopwatch", {"action", "name"}, None), else None. A length of time ('a
+    stopwatch for 5 minutes') means a timer: left to the timer patterns and Haiku."""
+    if not re.search(rf"\b{SW}", t) or re.search(r"\b\d+ ?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", t):
+        return None
+    u = " ".join(re.sub(r"[,;:!?]+", " ", t).split())
+    u = re.sub(r"\b(how long|how|what|where)'s\b", r"\1 is", u)
+    for action, pattern in SW_COMMANDS:
+        if m := pattern.fullmatch(u):
+            said = " ".join(filter(None, (m.groupdict().get("pre"), m.groupdict().get("post"))))
+            return "/stopwatch", {"action": action, "name": tidy(" ".join(w for w in said.split() if w not in SW_DROP))}, None
+    return None
+
+
 # Changing or cancelling something already set: left to the bridge's Haiku. Only at the start, so
 # "remind me in 20 minutes to change the strings" is still an instant new timer.
 EDIT = re.compile(r"^(?:please\s+)?(?:cancel|stop the|kill|delete|remove|never ?mind|turn off|shut off|rename|call (?:it|that|the)|"
@@ -189,7 +227,10 @@ EDIT = re.compile(r"^(?:please\s+)?(?:cancel|stop the|kill|delete|remove|never ?
 
 
 def parse_command(t):
-    if not re.match(r"(?:note|make a note|take a note|jot down|note to self)\b", t) and EDIT.match(t):
+    note = re.match(r"(?:note|make a note|take a note|jot down|note to self)\b", t)
+    if not note and (sw := stopwatch_command(t)):
+        return sw
+    if not note and EDIT.match(t):
         return None
     if m := re.fullmatch(r"(?:start (?:a )?)?focus(?: (?:for|session))?(?: (\d+)(?: minutes?)?)?"
                          r"(?:,? (?:with|and) (\d+)(?: minutes?)? breaks?)?", t):

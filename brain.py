@@ -85,8 +85,13 @@ def tools(clock_names, checkin_names=()):
               "add_minutes": {"type": "integer", "description": "Minutes to add (snooze/extend), or 0"},
               "move_to": {"type": "string", "enum": [*clock_names, ""], "description": "Clock to move it to, or empty"}}),
         tool("cancel", "Cancel or stop a timer, reminder, pickup, drop-off or hard stop that's set or going off "
-             "(a drop-off that's come in is confirm_dropoff, not cancel).",
+             "(a drop-off that's come in is confirm_dropoff, not cancel; a stopwatch is the stopwatch tool).",
              {"what": {"type": "string", "description": "Words from its text as listed under Set now; empty for the one going off or the newest"}}),
+        tool("stopwatch", "A stopwatch that counts up from now, for timing how long something takes: start one, "
+             "say how long one has run ('how long has it been?'), stop one (the clock shows its time), or cancel "
+             "one. Not for a set length of time: that's set_timer.",
+             {"action": {"type": "string", "enum": ["start", "check", "stop", "cancel"]},
+              "label": {"type": "string", "description": "What it's for, in capitals (e.g. GLUE), or empty"}}),
         tool("add_note", "Save a note to self for later, with no time attached (an idea, something to order, "
              "something to remember). Use set_timer instead when a time is given.",
              {"text": {"type": "string", "description": "The note, in the speaker's words, tidied"}}),

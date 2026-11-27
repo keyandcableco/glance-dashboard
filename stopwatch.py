@@ -1,0 +1,258 @@
+"""Stopwatch: counts up from when it's started until it's stopped. "Hey glance, start a stopwatch" (or
+"stopwatch for the glue"), "how long's the stopwatch?", "stop the stopwatch", "cancel the stopwatch", or the
+panel's Stopwatch box (POST /stopwatch).
+
+The clock's own timer only counts down, and it's the only thing on the clock that counts by itself, so a
+stopwatch can't tick its seconds there. A stopwatch is an unread item (kind "stopwatch") whose text says how
+long it has run in whole minutes ("GLUE 23 MIN", "STOPWATCH 1 HR 5 MIN"), kept up to date by watch(): its
+colour sits on the status ring's outer ring and the 5-minute replay shows its minutes. The status ring also
+draws arc(): lights behind the minute hand from where it stood at the start, one every LED_S, a full ring an
+hour, and a pip on the next ring in for each whole hour. Started, asked about or stopped, the clock shows its
+time to the second once ("GLUE 0:00", "GLUE 23:41"); the panel ticks it live.
+
+A stopped one keeps its time on the list ("GLUE 23:41") and leaves it CLEAR_MINUTES after it stopped, like a
+finished timer. A running one stays through a clear-all ("clear notifications": unread.Unread.clear) and
+stops itself after MAX_HOURS. Several can run, one per name; the arc is the newest one's.
+"""
+import asyncio
+import logging
+import re
+import time
+
+from glance import clock_text
+
+KIND = SOURCE = "stopwatch"
+LABEL = "STOPWATCH"
+LOOK = {"color": "Google26", "anim": "Wheel"}  # pale gold on the clock (colours.md); no other source uses it
+SHOWN = {"sound": "NoneSound", "priority": "critical"}  # like the other spoken confirmations
+CLEAR_MINUTES = 10  # as pickups.TIMER_CLEAR_MINUTES: at least one replay pass shows it stopped, then it goes
+MAX_HOURS = 24  # one left running stops itself
+CHECK_S = 20
+LEDS = 48
+LED_S = 3600 // LEDS  # 75 s a light: a full ring an hour
+ARC_RING, HOUR_RING = 1, 2  # ring 0 has the unread items, ring 3 the focus stretch
+HOUR_PX, HOUR_GAP, MAX_HOUR_PIPS = 2, 2, 12
+NAME_CHARS = 24
+IGNORED = {"stopwatch", "stop", "watch", "the", "a", "an", "my", "this", "that", "for", "on", "one", "timer"}
+
+log = logging.getLogger("glanced.stopwatch")
+
+
+def running(item):
+    """A stopwatch still going: kept through a clear-all. One without a start time (a damaged file) isn't."""
+    return item.get("kind") == KIND and not item.get("stopped") and isinstance(item.get("start"), (int, float))
+
+
+def elapsed(item, now):
+    """Seconds it has run, to its stop for a stopped one."""
+    return max(0.0, (item.get("stopped") or now) - item["start"])
+
+
+def label(item):
+    return item.get("name") or LABEL
+
+
+def minutes(seconds):
+    """'JUST STARTED', '23 MIN', '1 HR', '1 HR 5 MIN': the list's and the replay's words, in whole minutes."""
+    m = int(seconds // 60)
+    if m < 1:
+        return "JUST STARTED"
+    if m < 60:
+        return f"{m} MIN"
+    h, m = divmod(m, 60)
+    return f"{h} HR {m} MIN" if m else f"{h} HR"
+
+
+def readout(seconds):
+    """'0:00', '23:41', '1:05:12': the time as a stopwatch shows it."""
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def spoken(seconds):
+    """'45 seconds', '23 minutes 41 seconds', '1 hour 5 minutes' (no seconds past an hour), for the reply."""
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+
+    def n(value, unit):
+        return f"{value} {unit}{'' if value == 1 else 's'}"
+    if h:
+        return " ".join([n(h, "hour")] + ([n(m, "minute")] if m else []))
+    if m:
+        return " ".join([n(m, "minute")] + ([n(s, "second")] if s else []))
+    return n(s, "second")
+
+
+def text_of(item, now):
+    """The list's words: how long it has run in minutes, or its time to the second once it's stopped."""
+    if item.get("stopped"):
+        return f"{label(item)} {readout(elapsed(item, now))}"
+    return f"{label(item)} {minutes(elapsed(item, now))}"
+
+
+def called(item):
+    """'the glue stopwatch' or 'the stopwatch', for replies."""
+    return f"the {item['name'].lower()} stopwatch" if item.get("name") else "the stopwatch"
+
+
+def clean_name(name):
+    """What it's for, as the clock shows it: capitals the clock can draw, without the word STOPWATCH or a
+    leading THE, A or MY ("the stopwatch" from Haiku's cancel is no name at all)."""
+    name = re.sub(r"\bSTOP\s*-?\s*WATCH(?:ES)?\b", " ", clock_text(str(name or "")).upper())
+    name = re.sub(r"^\s*(?:(?:THE|AN|A|MY)\b\s*)+", "", name)
+    return " ".join(name.split())[:NAME_CHARS].strip(" -")
+
+
+def find(clocks, words="", stopped_too=False):
+    """[(clock, item)] for the stopwatches `words` mean, newest first; running ones only, unless stopped_too.
+    With no words, all of them. Else the ones whose name has all the words, when any stopwatch's does (a
+    stopped one too, so "stop the bread stopwatch" with BREAD already stopped doesn't stop GLUE); when none
+    does, the only one there is (a misheard name), else none."""
+    every = sorted(((c, i) for c in clocks for i in c.unread.items
+                    if i.get("kind") == KIND and isinstance(i.get("start"), (int, float))),
+                   key=lambda ci: ci[1]["start"], reverse=True)
+    pool = every if stopped_too else [ci for ci in every if not ci[1].get("stopped")]
+    want = [w for w in re.findall(r"[a-z0-9]+", str(words).lower()) if w not in IGNORED]
+    if not want:
+        return pool
+
+    def named(ci):
+        return all(w in (ci[1].get("name") or "").lower() for w in want)
+    if any(named(ci) for ci in every):
+        return [ci for ci in pool if named(ci)]
+    return pool if len(pool) == 1 else []
+
+
+async def show(clock, items, now):
+    """Their times to the second on the clock, once ("GLUE 23:41"). Best effort: the reply says it anyway."""
+    text = "  ".join(f"{label(i)} {readout(elapsed(i, now))}" for i in items)
+    try:
+        await clock.notify(text=text[:120], **LOOK, **SHOWN)
+    except Exception as e:
+        log.warning("stopwatch notice failed: %s", e)
+
+
+async def start(clock, name="", now=None):
+    """A new running stopwatch on this clock, shown at 0:00."""
+    now = time.time() if now is None else now
+    item = clock.unread.add({"text": "", **LOOK}, SOURCE)
+    item.update(kind=KIND, name=clean_name(name), start=now)
+    item["text"] = text_of(item, now)
+    clock.unread._save()
+    log.info("started: %s", label(item))
+    await show(clock, [item], now)
+    return item
+
+
+async def stop(clock, item, now=None):
+    """Stop it: its time stays on the list, to the second, until it clears itself."""
+    now = time.time() if now is None else now
+    item["stopped"] = now
+    item["text"] = text_of(item, now)
+    clock.unread._save()
+    log.info("stopped: %s", item["text"])
+    await show(clock, [item], now)
+    return item
+
+
+def says(item, now):
+    return f"{(item.get('name') or 'stopwatch').lower().capitalize()}, {spoken(elapsed(item, now))}"
+
+
+async def command(clocks, clock, action, name="", item_id="", now=None):
+    """A spoken or panel stopwatch command: "start", "check", "stop" or "cancel". Returns the reply to say.
+    clocks: every clock, searched for the one meant; clock: where a new one starts. item_id (the panel)
+    picks one by its unread id instead of the name."""
+    now = time.time() if now is None else now
+    name = clean_name(name)
+    if action == "start":
+        same = [i for _c, i in find(clocks) if (i.get("name") or "") == name]
+        if same:  # said twice, or one already going: one per name
+            return f"{called(same[0]).capitalize()} is already running: {spoken(elapsed(same[0], now))}."
+        item = await start(clock, name, now)
+        return f"Started {called(item)}."
+    if action not in ("check", "stop", "cancel"):
+        raise ValueError(f"a stopwatch can start, check, stop or cancel, not {action!r}")
+    if item_id:
+        every = [ci for ci in find(clocks, stopped_too=True) if ci[1]["id"] == item_id]
+        going = [ci for ci in every if not ci[1].get("stopped")]
+    else:
+        going, every = find(clocks, name), find(clocks, name, stopped_too=True)
+    what = f"{name.lower()} stopwatch" if name else "stopwatch"
+    if action == "cancel":  # a running one first: a stopped one goes by itself soon
+        if not (going or every):
+            return f"There's no {what} to cancel."
+        c, item = (going or every)[0]
+        c.unread.clear(item["id"])
+        log.info("cancelled: %s", item["text"])
+        return f"Cancelled {called(item)}."
+    if not going:
+        if not every:
+            return f"There's no {what} running."
+        done = every[0][1]
+        if action == "check":
+            await show(every[0][0], [done], now)
+        return f"{called(done).capitalize()} {'already ' if action == 'stop' else ''}stopped at {spoken(elapsed(done, now))}."
+    if action == "stop":
+        c, item = going[0]
+        await stop(c, item, now)
+        return f"Stopped {called(item)} at {spoken(elapsed(item, now))}."
+    for c in {id(c): c for c, _i in going}.values():  # check: each clock shows its own
+        await show(c, [i for cc, i in going if cc is c], now)
+    if len(going) == 1:
+        return f"{called(going[0][1]).capitalize()} is at {spoken(elapsed(going[0][1], now))}."
+    return ". ".join(says(i, now) for _c, i in going) + "."
+
+
+def arc(items, now):
+    """[(ring, first LED, lights)] for the newest running stopwatch, each run split where it passes 12
+    o'clock; [] when none runs. On ARC_RING the lights run clockwise from where the minute hand stood at its
+    start (LED 0 is 12 o'clock), one every LED_S and at least one, so the mark shows from the start: they end
+    just behind the hand. Each whole hour is a pip on HOUR_RING, from that mark, and the arc starts over."""
+    run = [i for i in items if running(i) and isinstance(i.get("start"), (int, float))]
+    if not run:
+        return []
+    item = max(run, key=lambda i: i["start"])
+    t = time.localtime(item["start"])
+    zero = int((t.tm_min + t.tm_sec / 60) * LEDS / 60) % LEDS
+    hours, within = divmod(elapsed(item, now), 3600)
+    out = wrap(ARC_RING, zero, max(1, int(within // LED_S)))
+    for k in range(min(int(hours), MAX_HOUR_PIPS)):
+        out += wrap(HOUR_RING, zero + k * (HOUR_PX + HOUR_GAP), HOUR_PX)
+    return out
+
+
+def wrap(ring, first, lights):
+    first %= LEDS
+    if first + lights <= LEDS:
+        return [(ring, first, lights)]
+    return [(ring, first, LEDS - first), (ring, 0, first + lights - LEDS)]
+
+
+def tick(clock, now):
+    """Keep each running stopwatch's words up to date, stop one left running MAX_HOURS, and take a stopped
+    one off the list CLEAR_MINUTES after it stopped."""
+    changed = False
+    for item in [i for i in clock.unread.items if i.get("kind") == KIND]:
+        if not isinstance(item.get("start"), (int, float)):
+            continue
+        if item.get("stopped"):
+            if now >= item["stopped"] + CLEAR_MINUTES * 60:
+                clock.unread.clear(item["id"])
+                log.info("cleared itself: %s", item["text"])
+            continue
+        if elapsed(item, now) >= MAX_HOURS * 3600:  # stopped at its limit, even when the bridge was down then
+            item["stopped"] = item["start"] + MAX_HOURS * 3600
+            log.info("stopped itself after %d hours: %s", MAX_HOURS, label(item))
+        text = text_of(item, now)
+        if text != item.get("text"):
+            item["text"], changed = text, True
+    if changed:
+        clock.unread._save()
+
+
+async def watch(clock):
+    while True:
+        await asyncio.sleep(CHECK_S)
+        tick(clock, time.time())

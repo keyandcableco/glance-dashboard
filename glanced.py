@@ -43,6 +43,7 @@ import ringwords
 import schedulering
 import screens
 import screensaver
+import stopwatch
 import textwatch
 import unread
 from glance import CHAR, NOTIFY, PRIORITIES, build_notice, clock_text, enum_value
@@ -667,10 +668,12 @@ def make_app(clocks, shop_url=None, checks=None):
             return "/unread/clear", target
         if name == "confirm_checkin":
             return "/checkin", {"what": args.get("what", "")}
+        if name == "stopwatch":
+            return "/stopwatch", {"action": args.get("action", ""), "name": args.get("label", ""), **target}
         return None
 
     def set_now():
-        """The timers, pickups and stops set on every clock, for Haiku: the item's text (what `what`
+        """The timers, pickups, stops and stopwatches on every clock, for Haiku: the item's text (what `what`
         matches), and when it was set and for how long, so "the hour 37 timer" can be found."""
         lines, now = [], time.time()
         for clock in clocks.values():
@@ -680,6 +683,9 @@ def make_app(clocks, shop_url=None, checks=None):
                     minutes = max(0, round((i["due"] - set_time) / 60))
                     lines.append(f"- {i['text']} (on {clock.name}; due {datetime.datetime.fromtimestamp(i['due']):%H:%M}; "
                                  f"set {datetime.datetime.fromtimestamp(set_time):%H:%M} for {minutes // 60} h {minutes % 60} min)")
+                elif i.get("kind") == stopwatch.KIND and isinstance(i.get("start"), (int, float)):
+                    lines.append(f"- {i['text']} (on {clock.name}; a stopwatch, started "
+                                 f"{datetime.datetime.fromtimestamp(i['start']):%H:%M}, {'stopped' if i.get('stopped') else 'running'})")
         return "\n".join(lines)
 
     def locate(args):
@@ -699,6 +705,8 @@ def make_app(clocks, shop_url=None, checks=None):
         """Clear the timer, pickup or stop meant (see locate). Returns the reply."""
         found = locate(args)
         if not found:
+            if re.search(r"stop\s*-?\s*watch", args.get("what") or "", re.I):  # Haiku's cancel tool, for a stopwatch
+                return await stopwatch.command(list(clocks.values()), default, "cancel", args["what"])
             return "There's nothing like that set."
         clock, item = found
         if item.get("checkin") and checks:  # off every clock, logged as skipped
@@ -823,6 +831,8 @@ def make_app(clocks, shop_url=None, checks=None):
                 reply = await dropoff_in(args.get("what", ""), request_clock)
             elif path == "/checkin/ask":
                 reply = checks.status(args.get("what", "")) if checks else "There are no check-ins set up."
+            elif path == "/stopwatch":
+                reply = await stopwatch.command(list(clocks.values()), clock, args.get("action", ""), args.get("name", ""))
             elif path == "/note":
                 notebook.add(args["text"])
                 await clock.alert("voice", text="{sun} NOTED", color="Aqua", anim="Pulse", sound="NoneSound",
@@ -848,6 +858,9 @@ def make_app(clocks, shop_url=None, checks=None):
                 reply = reply or "Cleared."
                 if any(i.get("kind") == "checkin" for i in clock.unread.items):
                     reply += " Check-ins stay until they're done."
+                timing = sum(stopwatch.running(i) for i in clock.unread.items)  # a clear-all leaves them going
+                if timing:
+                    reply += " The stopwatch keeps running." if timing == 1 else " The stopwatches keep running."
                 try:  # the clock shows it heard, with the same look as a confirmed check-in; the list is cleared either way
                     await clock.alert("voice", text="{smiley} CLEARED", color="Lime", anim="Pulse", sound="NoneSound",
                                       priority="critical")
@@ -864,6 +877,20 @@ def make_app(clocks, shop_url=None, checks=None):
             reply = f"{clock.name.capitalize()} clock: {reply}"
         log.info("voice (%s): %r -> %s", via, text, reply)
         return web.json_response({"reply": reply, "via": via})
+
+    async def stopwatch_api(request):
+        """{"action": "start", "name"} or {"action": "stop" / "check" / "cancel", "id" or "name"}: the panel's
+        Stopwatch box. Answers {"say"} with what the spoken reply would be; 404 when there's no such stopwatch."""
+        body = await read_body(request)
+        clock = pick(request, body)
+        try:
+            say = await stopwatch.command(list(clocks.values()), clock, str(body.get("action", "")),
+                                          str(body.get("name", "")), str(body.get("id", "")))
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        if say.startswith("There's no"):
+            return web.json_response({"say": say, "error": say}, status=404)
+        return web.json_response({"say": say})
 
     async def list_notes(request):
         return web.json_response(notebook.items)
@@ -997,7 +1024,7 @@ def make_app(clocks, shop_url=None, checks=None):
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
                     web.get("/unread", list_unread), web.post("/unread/clear", clear_unread),
                     web.get("/settings", get_settings), web.post("/settings", set_settings),
-                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/", panel)])
+                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/stopwatch", stopwatch_api), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/", panel)])
     return app
 
 
@@ -1028,6 +1055,7 @@ async def main():
                     "start drop": lambda clock=clock: losttime.after_start(clock), "lost time": lambda clock=clock: losttime.watch(clock),
                     "replay": lambda clock=clock: unread.replay(clock),
                     "pickups": lambda clock=clock: pickups.watch(clock), "nudges": lambda clock=clock: nudges.watch(clock),
+                    "stopwatch": lambda clock=clock: stopwatch.watch(clock),
                     "ring": lambda clock=clock: statusring.watch(clock), "schedule": lambda clock=clock: schedulering.watch(clock),
                     "animation": lambda clock=clock: animscreen.watch(clock),
                     "screensaver": lambda clock=clock: screensaver.watch(clock), "words": lambda clock=clock: ringwords.watch(clock),

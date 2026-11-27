@@ -39,14 +39,22 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   Presets on the panel. Up to 20 stages and 24 hours; labels up to 24 characters. A running staged timer
   takes the ring ahead of other countdowns (their alerts still fire), alerts once at the end, and can be
   renamed or cancelled but not moved.
+- **Stopwatch** ("hey glance, stopwatch for the glue", "how long's the stopwatch?", "stop the stopwatch", or
+  the panel): counts up. The clock's own timer only counts down, so the clock can't tick its seconds:
+  it's an unread item whose text gives its minutes ("GLUE 23 MIN") in the replay, and the status ring
+  lights the minutes behind the minute hand from where it stood at the start, a full ring an hour, with a
+  pip a whole hour. Started, asked about or stopped, the clock shows the time to the second once
+  ("GLUE 23:41"); the panel ticks it live. A stopped one leaves the list 10 minutes later; a running one
+  stays through a clear-all and stops itself after 24 hours. One per name.
 - **Forecast graph**: the next 24 hours of humidity, temperature or chance of rain drawn around the ring
   by the clock's own forecast display, with the current value on the text line (US National Weather
   Service, or Open-Meteo for non-commercial use elsewhere). It's on the clock part of the time, by
   default 2 minutes in every 10 (`every_minutes`, `show_minutes`; `every_minutes = 0` for always).
 - **Unread list** that replays silently every 5 minutes until cleared.
 - **Status ring**, always on under the clock's time and date: one colored segment per unread item on the
-  outer ring (the oldest 12; the oldest one pulses), and, while break reminders are on, your current active
-  stretch growing toward the break nudge on the inner ring. It steps aside for alerts.
+  outer ring (the oldest 12; the oldest one pulses), a running stopwatch's minutes on the next two rings,
+  and, while break reminders are on, your current active stretch growing toward the break nudge on the
+  inner ring. It steps aside for alerts.
 - **Animation screen**: the clock's own fire animation over its time while a burn-in runs (a timer or
   staged timer with "burn" in its name or any stage), and a holiday animation on holidays.
 - **Screensaver** (off unless switched on): something different each time its screen comes round: the
@@ -77,7 +85,7 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   closing-time nudges. Snooze from the panel.
 - **Voice**: `clockvoice.py` takes a transcribed sentence ("Sam's swinging by for the Juno after lunch").
   Common phrasings are matched instantly; anything looser goes to Claude Haiku with a small set of tools:
-  timers, pickups, hard stops, staged timers, messages, notes, changing what's set ("rename the 8:53 timer to bake",
+  timers, pickups, hard stops, staged timers, stopwatches, messages, notes, changing what's set ("rename the 8:53 timer to bake",
   "push Sam back to 3", "five more minutes", "move that to the kitchen clock"), cancelling, clearing,
   and, with an optional shop app,
   clocking in and out, the job you're on now, and waiting-on-customer follow-ups. Hook it to whatever dictation you use; it prints the reply and speaks it with
@@ -183,6 +191,7 @@ All on `http://127.0.0.1:8740`; every call takes an optional `clock` (name), def
 | `POST /pickup` | `kind` (`pickup`, `dropoff`, `timer` or `stop`), `name`, `when` (`40m`, `30s`, `1h30`, `2:30pm`, `14:30`) | |
 | `POST /dropoff/arrived` | `id` (an unread item's) or `what` (words from its text) | A drop-off has come in: off the clock, confirmed in the shop app; returns `say` |
 | `POST /stages` | `name`, `stages` (`[["50V", 15], …]` or `[{"label", "minutes"}]`), `repeat` | Up to 20 stages |
+| `POST /stopwatch` | `action` (`start`, `check`, `stop` or `cancel`), `name`, or `id` (an unread item's) | Returns `say`, as the spoken reply; 404 when there's no such stopwatch |
 | `POST /voice` | `text` | A spoken sentence; returns `reply` to say back |
 | `GET /unread`, `POST /unread/clear` | `id` (none: all) | |
 | `GET/POST /notes` | `text` to add; `id` with `done` or `delete` | |
@@ -243,7 +252,7 @@ The full reference, with every command, error code and setting found so far, is 
 ## Files
 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
-`textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `unread.py` · `nudges.py` ·
+`textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `stopwatch.py` · `unread.py` · `nudges.py` ·
 `notes.py` · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
 `set_setting.py` · `contrib/` · `PROTOCOL.md` the protocol reference
 

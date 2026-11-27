@@ -11,6 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
+import stopwatch
+
 HERE = Path(__file__).parent
 REPLAY_MINUTES = float(os.environ.get("GLANCE_REPLAY_MINUTES", "5"))
 GAP_SECONDS = 15  # between items in one replay pass
@@ -47,10 +49,11 @@ class Unread:
         return item
 
     def clear(self, item_id=None):
-        """Clear one item, or everything but the daily check-ins, which wait to be confirmed (checkins.py)."""
+        """Clear one item, or everything but the daily check-ins, which wait to be confirmed (checkins.py),
+        and the running stopwatches, whose time a clear-all mustn't lose (stopwatch.py)."""
         before = len(self.items)
         self.items = [i for i in self.items if i["id"] != item_id] if item_id else \
-            [i for i in self.items if i.get("kind") == "checkin"]
+            [i for i in self.items if i.get("kind") == "checkin" or stopwatch.running(i)]
         self._save()
         return before - len(self.items)
 

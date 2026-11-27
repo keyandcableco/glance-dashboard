@@ -1,8 +1,10 @@
 """Status ring: an always-on drawing on the LED rings, under the clock's own time and date.
 
 Outer ring (0): one 3-pixel segment per unread item (the oldest MAX_ITEMS), from 12 o'clock, in the
-item's own color; the oldest one pulses. Inner ring (3): the current active stretch growing toward the break nudge in
-ARC_STEPS steps (green, then orange past FOCUS_WARN of the way); only while break reminders are on.
+item's own color; the oldest one pulses. Rings 1 and 2, while a stopwatch runs: its minutes as lights behind
+the minute hand from where it stood at the start, and a pip a whole hour (stopwatch.arc). Inner ring (3): the
+current active stretch growing toward the break nudge in ARC_STEPS steps (green, then orange past FOCUS_WARN of
+the way); only while break reminders are on.
 
 It's a custom scene in watch-face mode (8), saved in SLOT and rewritten only when the picture
 changes. It never redraws within QUIET_AFTER_S of an alert (or a countdown's start), which might cut
@@ -18,6 +20,7 @@ import asyncio
 import logging
 import time
 
+import stopwatch
 from glance import PRIORITIES, pb  # glance puts the generated protocol module on the path
 
 SLOT = 4
@@ -53,6 +56,8 @@ def picture(clock, now):
     segs = []
     for i, item in enumerate(clock.unread.items[:MAX_ITEMS]):
         segs.append(segment(i * (ITEM_PX + ITEM_GAP), ITEM_PX, color_of(item), 0))
+    for ring, first, lights in stopwatch.arc(clock.unread.items, now):  # after the items: segs[0] stays the oldest
+        segs.append(segment(first, lights, stopwatch.LOOK["color"], ring))
     focus = getattr(clock, "focus", None)
     if focus:
         since, break_s = focus
