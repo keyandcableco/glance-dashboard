@@ -127,7 +127,7 @@ async def watch(clock, cfg):
     was_on, extra_until = clock.screens.on("forecast"), 0.0  # switched on on the panel: shown at once, for show_s
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
         while True:
-            await asyncio.sleep(30)
+            await statusring.nap(clock, 30)  # or less: a stopwatch's start or stop wakes it
             now = time.time()
             if clock.client is not client:  # a new link: the clock may still hold a forecast, or have lost ours
                 client, on_clock = clock.client, None

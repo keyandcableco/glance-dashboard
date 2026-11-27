@@ -18,7 +18,10 @@ stops itself after MAX_HOURS. Several can run, one per name; the arc is the newe
 While one runs, the clock shows only it (Greg, 2026-11-27: "When there's a stopwatch running on the glance, I
 want to just see the countdown. I don't want to see anything else until I say stop"); holding() says so:
 - every other screen leaves the turn (statusring.shows, forecast.watch); the status ring draws only the arc,
-  and a text screen in SCREEN_SLOT gives the minutes ("23 MIN": screen), each in its turn with the time;
+  and a text screen in SCREEN_SLOT gives the minutes ("23 MIN": screen; in the go-live test it took no turn
+  of its own, and whether it shows over the arc isn't seen yet). Its notices keep the screens waiting only
+  about as long as they show (quiet_for), then wake them (Clock.notify's quiet), so a start or stop changes
+  the clock within seconds, not after the usual wait after an alert (statusring.QUIET_AFTER_S);
 - the replay waits (unread.replay), and so do the ring countdowns, but for a running staged timer, whose
   stage changes ring on the clock's own timer (Clock.refresh_ring);
 - an alert marked waits is held unless it comes with the light flash, i.e. it's due now: a pickup, drop-off,
@@ -44,6 +47,7 @@ LABEL = "STOPWATCH"
 LOOK = {"color": "Google26", "anim": "Wheel"}  # pale gold on the clock (colours.md); no other source uses it
 SHOWN = {"sound": "NoneSound", "priority": "critical"}  # like the other spoken confirmations
 START_SOUND = "Rise"  # but the start sounds, to mark 0:00 by ear (start); Rise is short, and a timer plays it when set
+SWITCH_S = 12  # the screens' wait after a notice of up to 14 characters, then 0.6 s more a character (quiet_for)
 CLEAR_MINUTES = 10  # as pickups.TIMER_CLEAR_MINUTES: at least one replay pass shows it stopped, then it goes
 MAX_HOURS = 24  # one left running stops itself
 CHECK_S = 20
@@ -157,12 +161,18 @@ def find(clocks, words="", stopped_too=False):
     return pool if len(pool) == 1 else []
 
 
+def quiet_for(text):
+    """How long the screens wait after a notice with this text (Clock.notify): about as long as the clock shows
+    it, as the text scrolls, with a margin. "TEST 0:00" showed 6 s and "STOPWATCH 5:44" 8.7 s (2026-11-27)."""
+    return SWITCH_S + 0.6 * max(0, len(text) - 14)
+
+
 async def show(clock, items, now, sound=SHOWN["sound"]):
     """Their times to the second on the clock, once ("GLUE 23:41"), silent unless given a sound. Best effort:
     the reply says it anyway. True if the clock took it."""
-    text = "  ".join(f"{label(i)} {readout(elapsed(i, now))}" for i in items)
+    text = "  ".join(f"{label(i)} {readout(elapsed(i, now))}" for i in items)[:120]
     try:
-        await clock.notify(text=text[:120], **LOOK, **{**SHOWN, "sound": sound})
+        await clock.notify(text=text, **LOOK, **{**SHOWN, "sound": sound}, quiet=quiet_for(text))
     except Exception as e:
         log.warning("stopwatch notice failed: %s", e)
         return False
@@ -231,6 +241,7 @@ async def command(clocks, clock, action, name="", item_id="", now=None):
             return f"There's no {what} to cancel."
         c, item = (going or every)[0]
         c.unread.clear(item["id"])
+        c.wake()  # no notice to wait out: the other screens come back at once
         log.info("cancelled: %s", item["text"])
         return f"Cancelled {called(item)}."
     if not going:
@@ -318,6 +329,7 @@ def tick(clock, now):
         if elapsed(item, now) >= MAX_HOURS * 3600:  # stopped at its limit, even when the bridge was down then
             item["stopped"] = item["start"] + MAX_HOURS * 3600
             log.info("stopped itself after %d hours: %s", MAX_HOURS, label(item))
+            clock.wake()  # no notice: the other screens come back at once
         text = text_of(item, now)
         if text != item.get("text"):
             item["text"], changed = text, True

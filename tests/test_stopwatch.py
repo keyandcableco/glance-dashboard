@@ -37,9 +37,13 @@ class StandInClock:
         self.unread.path = Path(folder) / f"unread-{name}.json"
         self.unread.items = []
         self.sent = []
+        self.woken_up = 0
 
     async def notify(self, **kw):
         self.sent.append(kw)
+
+    def wake(self):
+        self.woken_up += 1
 
     async def alert(self, source, keep=False, flash=False, **kw):
         self.sent.append(kw)
@@ -165,10 +169,11 @@ class Commands(unittest.TestCase):
         item, = self.clock.unread.items
         self.assertEqual((item["kind"], item["start"], item["text"], item["color"]), ("stopwatch", T0, "STOPWATCH JUST STARTED", "Google26"))
         self.assertEqual(self.clock.sent[-1], {"text": "STOPWATCH 0:00", "color": "Google26", "anim": "Wheel",
-                                               "sound": "Rise", "priority": "critical"})  # the start sounds
+                                               "sound": "Rise", "priority": "critical",
+                                               "quiet": stopwatch.SWITCH_S})  # the start sounds; the screens change soon
         self.assertTrue(self.clock.unread.path.exists())
         self.do("check", now=T0 + 5)
-        self.assertEqual(self.clock.sent[-1]["sound"], "NoneSound")  # asking doesn't
+        self.assertEqual((self.clock.sent[-1]["sound"], self.clock.sent[-1]["quiet"]), ("NoneSound", stopwatch.SWITCH_S))  # asking doesn't
 
     def test_starts_on_the_sound(self):  # its 0:00 is when the clock took the notice and sounded, not when asked
         async def slow(**kw):
@@ -232,7 +237,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.do("stop", now=T0 + GLUE_S), "Stopped the glue stopwatch at 23 minutes 41 seconds.")
         item, = self.clock.unread.items
         self.assertEqual((item["stopped"], item["text"]), (T0 + GLUE_S, "GLUE 23:41"))
-        self.assertEqual(self.clock.sent[-1]["text"], "GLUE 23:41")
+        self.assertEqual((self.clock.sent[-1]["text"], self.clock.sent[-1]["quiet"]), ("GLUE 23:41", stopwatch.SWITCH_S))
         self.assertEqual(self.do("stop", "glue", now=T0 + 9999), "The glue stopwatch already stopped at 23 minutes 41 seconds.")
         self.assertEqual(self.do("check", now=T0 + 9999), "The glue stopwatch stopped at 23 minutes 41 seconds.")
 
@@ -266,6 +271,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.do("cancel", item_id=bread["id"], now=T0 + 120), "Cancelled the bread stopwatch.")
         self.assertEqual(self.do("cancel", now=T0 + 120), "Cancelled the glue stopwatch.")
         self.assertEqual(self.clock.unread.items, [])
+        self.assertEqual(self.clock.woken_up, 2)  # no notice to wait out: the screens are woken at once
 
     def test_cancel_takes_the_running_one_first(self):
         self.do("start", "glue")
@@ -309,7 +315,7 @@ class Tick(unittest.TestCase):
             clock = StandInClock(folder)
             clock.unread.items = [sw("GLUE", id="run")]
             stopwatch.tick(clock, T0 + 48 * 3600)
-            self.assertEqual(clock.unread.items[0]["text"], "GLUE 24:00:00")
+            self.assertEqual((clock.unread.items[0]["text"], clock.woken_up), ("GLUE 24:00:00", 1))  # the screens woken
             stopwatch.tick(clock, T0 + 48 * 3600 + 20)
             self.assertEqual(clock.unread.items, [])
 
@@ -407,18 +413,28 @@ class Done(Exception):
     """Ends a watcher's loop in a test."""
 
 
-def cut_sleeps(module, steps):
-    """module's asyncio.sleep cut out: each call runs the next of steps (a function changing the clock, or None)
-    at once, and raises Done when they run out."""
+def stepper(steps):
+    """A stand-in wait: each call runs the next of steps (a function changing the clock, or None) at once, and
+    raises Done when they run out."""
     calls = iter(steps)
 
-    async def sleep(_seconds):
+    async def wait(*_args):
         step = next(calls, Done)
         if step is Done:
             raise Done
         if step:
             step()
-    return mock.patch.object(module.asyncio, "sleep", sleep)
+    return wait
+
+
+def cut_sleeps(module, steps):
+    """module's asyncio.sleep cut out (stepper)."""
+    return mock.patch.object(module.asyncio, "sleep", stepper(steps))
+
+
+def cut_naps(steps):
+    """The screen loops' nap cut out (stepper): statusring.watch's and forecast.watch's."""
+    return mock.patch.object(statusring, "nap", stepper(steps))
 
 
 class ScreenClock:
@@ -442,12 +458,31 @@ def real_clock(folder):
     clock.unread.path, clock.unread.items = Path(folder) / "unread.json", []
     clock.shown, clock.writes = [], []
 
-    async def show(data, flash=False):
+    async def show(data, flash=False, quiet=None):
         clock.shown.append((data, flash))
 
     async def write(data):
         clock.writes.append(bytes(data))
     clock.show, clock.write = show, write
+    return clock
+
+
+class Link:
+    """A stand-in Bluetooth link that's always up, recording what's written over it."""
+    is_connected = True
+
+    def __init__(self):
+        self.writes = []
+
+    async def write_gatt_char(self, _char, data, response=True):
+        self.writes.append(bytes(data))
+
+
+def linked_clock(folder):
+    """glanced's own Clock on a list in folder, its notices and writes going over a stand-in Link."""
+    clock = glanced.Clock("stand-in-test", "00:00:00:00:00:00")
+    clock.unread.path, clock.unread.items = Path(folder) / "unread.json", []
+    clock.client = Link()
     return clock
 
 
@@ -504,7 +539,7 @@ class OnlyTheStopwatch(unittest.TestCase):
             clock.unread.items[-1]["stopped"] = time.time()
 
         async def run():
-            with cut_sleeps(statusring, [None, start, stop]), self.assertRaises(Done):
+            with cut_naps([None, start, stop]), self.assertRaises(Done):
                 await statusring.watch(clock, lambda c, now: ("face",), lambda want: b"FACE", 8, "claude face", "claude")
         asyncio.run(run())
         self.assertEqual(clock.writes, [b"FACE", bytes([33, 0, 0, 8]), b"FACE"])
@@ -519,7 +554,7 @@ class OnlyTheStopwatch(unittest.TestCase):
             clock.unread.items[-1]["stopped"] = time.time()
 
         async def run():
-            with cut_sleeps(statusring, [None, start, stop]), self.assertRaises(Done):
+            with cut_naps([None, start, stop]), self.assertRaises(Done):
                 await statusring.watch(clock, stopwatch.screen, stopwatch.screen_bytes, stopwatch.SCREEN_SLOT,
                                        "stopwatch screen", None)
         asyncio.run(run())
@@ -538,12 +573,105 @@ class OnlyTheStopwatch(unittest.TestCase):
 
         async def run():
             with mock.patch.object(forecast, "nws_hours", mock.AsyncMock(return_value=[60] * 24)), \
-                    cut_sleeps(forecast, [None, stop]), self.assertRaises(Done):
+                    cut_naps([None, stop]), self.assertRaises(Done):
                 await forecast.watch(clock, {"every_minutes": 0})
         asyncio.run(run())
         self.assertEqual(clock.writes[0], bytes([33, 0, 0, forecast.SLOT]))
         self.assertEqual(clock.writes[1][:4], bytes([forecast.FORECAST, 16, forecast.RING_AND_TEXT, forecast.SLOT]))
         self.assertEqual(len(clock.writes), 2)
+
+    def test_short_quiet_after_a_stopwatch_notice(self):  # the screens wait out its notice, not the usual 45 s
+        clock = linked_clock(self.folder.name)
+
+        async def run():
+            woken = clock.woken
+            await clock.notify(text="GLUE 0:00", quiet=3)
+            now = time.time()
+            self.assertTrue(statusring.busy(clock, now))
+            self.assertFalse(statusring.busy(clock, now + 3))
+            self.assertFalse(woken.is_set())
+            await clock.notify(text="ORDER")  # any other alert: the usual wait
+            await clock.notify(text="GLUE 1:00", quiet=3)
+            self.assertTrue(statusring.busy(clock, time.time() + 30))  # the alert before it keeps its own
+        asyncio.run(run())
+
+    def test_an_alert_that_takes_the_link_first_keeps_its_wait(self):
+        clock = linked_clock(self.folder.name)
+
+        async def run():
+            async with clock.lock:  # the link busy with another write: both wait, the order first
+                order = asyncio.create_task(clock.notify(text="ORDER"))
+                await asyncio.sleep(0)
+                glue = asyncio.create_task(clock.notify(text="GLUE 0:00", quiet=3))
+                await asyncio.sleep(0)
+            await order
+            await glue
+            self.assertEqual(len(clock.client.writes), 2)
+            self.assertTrue(statusring.busy(clock, time.time() + 30))
+        asyncio.run(run())
+
+    def test_woken_when_the_wait_ends(self):  # half a second after, an earlier alert's longer wait too
+        clock = linked_clock(self.folder.name)
+
+        async def run():
+            with mock.patch.object(statusring, "QUIET_AFTER_S", 0.3):
+                woken = clock.woken
+                await clock.notify(text="GLUE 0:00", quiet=0.05)
+                await asyncio.wait_for(woken.wait(), 1)
+                self.assertIsNot(clock.woken, woken)  # a fresh one for the next nap
+                woken = clock.woken
+                await clock.notify(text="ORDER")
+                await clock.notify(text="GLUE 1:00", quiet=0.05)
+                t = time.monotonic()
+                await asyncio.wait_for(woken.wait(), 2)
+                self.assertGreater(time.monotonic() - t, 0.6)  # the order's 0.3 s, then half a second
+                self.assertFalse(statusring.busy(clock, time.time()))
+        asyncio.run(run())
+
+    def test_quiet_grows_with_the_text(self):
+        self.assertEqual(stopwatch.quiet_for("STOPWATCH 5:44"), stopwatch.SWITCH_S)  # 8.7 s on the clock
+        self.assertAlmostEqual(stopwatch.quiet_for("SANDING THE KITCHEN TABLE 23:41"), 22.2)
+
+    def test_nap(self):  # a screen loop's wait: its seconds, or until woken
+        clock = real_clock(self.folder.name)
+
+        async def run():
+            t = time.monotonic()
+            await statusring.nap(clock, 0.05)
+            self.assertGreaterEqual(time.monotonic() - t, 0.04)
+            napping = asyncio.create_task(statusring.nap(clock, 30))
+            await asyncio.sleep(0.01)
+            clock.wake()
+            await asyncio.wait_for(napping, 1)
+        asyncio.run(run())
+
+    def test_screens_change_soon(self):  # a start or stop wakes the screen loops once its notice is done
+        clock = linked_clock(self.folder.name)
+        clock.screens = type("S", (), {"on": staticmethod(lambda screen: True)})()
+        delete = bytes([33, 0, 0, 8])
+
+        def face_writes():
+            return [w for w in clock.client.writes if w in (delete, b"FACE")]
+
+        async def written(n):
+            for _ in range(200):
+                if len(face_writes()) >= n:
+                    return
+                await asyncio.sleep(0.01)
+
+        async def run():
+            face = asyncio.create_task(statusring.watch(clock, lambda c, now: ("face",), lambda want: b"FACE", 8,
+                                                        "claude face", "claude"))
+            await asyncio.sleep(0.05)  # in its first 20 s nap
+            with mock.patch.object(stopwatch, "quiet_for", lambda text: 0.05):
+                await stopwatch.command([clock], clock, "start", "glue")
+                await written(1)
+                self.assertEqual(face_writes(), [delete])  # gone
+                await stopwatch.command([clock], clock, "stop", "glue")
+                await written(2)
+            self.assertEqual(face_writes(), [delete, b"FACE"])  # back
+            face.cancel()
+        asyncio.run(run())
 
     def test_replay_waits(self):
         clock = StandInClock(self.folder.name)

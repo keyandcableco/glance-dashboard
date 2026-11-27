@@ -10,7 +10,9 @@ and 2, as lights behind the minute hand from where it stood at the start and a p
 It's a custom scene in watch-face mode (8), saved in SLOT and rewritten only when the picture
 changes. It never redraws within QUIET_AFTER_S of an alert (or a countdown's start), which might cut
 it off, nor around a countdown's stage changes and end, where the clock plays its own alarm; writes while
-a countdown runs leave it running (seen 2026-11-05). Saved scenes keep cycling
+a countdown runs leave it running (seen 2026-11-05). A stopwatch's notices are short, so the screens wait
+only about as long as they show (stopwatch.quiet_for) and are then woken (Clock.notify's quiet, nap): a start
+or stop changes the clock over within seconds, not a minute later. Saved scenes keep cycling
 until deleted, so it only ever uses SLOT, deletes it when there's nothing to show, and clears a
 leftover one after every (re)connect. A screen switched off (screens.py) is deleted and stays off.
 The schedule ring (schedulering.py) is kept drawn the same way, in its own slot.
@@ -29,6 +31,7 @@ MODE_WATCHFACE = 8
 PRIORITY = 16  # below alerts (48 high, 80 critical), so an alert always wins
 LIFETIME = 50 * 60 * 30  # frames (50 fps): 30 minutes; rewritten well before that
 REFRESH_S = 15 * 60
+POLL_S = 20  # between a screen loop's looks (nap)
 QUIET_AFTER_S = 45
 QUIET_AROUND_ALARM_S = (10, 30)  # seconds before and after a stage change or a countdown's end
 ITEM_PX, ITEM_GAP, MAX_ITEMS = 3, 1, 12  # 12 × 4 = 48 pixels
@@ -129,11 +132,19 @@ def shows(clock, screen):
     return clock.screens.on(screen) and (screen == "status" or not stopwatch.holding(clock))
 
 
+async def nap(clock, seconds=POLL_S):
+    """A screen loop's wait between looks: seconds, or until Clock.wake (a stopwatch started or stopped)."""
+    try:
+        await asyncio.wait_for(clock.woken.wait(), seconds)
+    except asyncio.TimeoutError:
+        pass
+
+
 async def watch(clock, picture=picture, scene_bytes=scene_bytes, slot=SLOT, what="status ring", screen="status"):
     """Keep picture(clock, now) drawn in slot (empty, or the screen not shown now: the slot deleted)."""
     shown, shown_at, client, counting = None, 0.0, None, False
     while True:
-        await asyncio.sleep(20)
+        await nap(clock)
         if not clock.connected:
             continue
         now = time.time()

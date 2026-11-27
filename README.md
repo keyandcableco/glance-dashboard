@@ -43,8 +43,8 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   the panel): counts up. The clock's own timer only counts down, so the clock can't tick its seconds.
   While one runs, the clock shows only it: the status ring lights its minutes behind the minute hand
   from where it stood at the start, a full ring an hour, with a pip a whole hour, and a text screen gives
-  them in words ("23 MIN", "1H 05M"), each in its turn with the time. Every other screen leaves the turn,
-  and the replay and the ring countdowns wait (but for a running staged timer, whose stages ring on the
+  them in words ("23 MIN", "1H 05M"). Every other screen leaves the turn once the start's notice is done
+  (about 12 s, more for a long name; stopping brings them back as quickly), and the replay and the ring countdowns wait (but for a running staged timer, whose stages ring on the
   clock's own timer). Only alerts due now, which come with the light flash, get through: a pickup,
   drop-off, timer, hard stop or check-in due, a calendar event starting; texts from the people you chose
   do too, and so do the answers to what you say or do on the panel. Everything else is held back until

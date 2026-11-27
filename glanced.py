@@ -156,6 +156,7 @@ class Clock:
         self.ring = None  # (due epoch, unread item id) of the countdown on the ring
         self.ring_unknown = True  # after a start the clock may still run a countdown we no longer know about
         self.last_alert = 0.0  # when an alert or countdown was last sent (the screens wait after it)
+        self.woken = asyncio.Event()  # set by wake(): the screen loops stop their nap and look at once
         self.events = []  # calendar events (uid, start, title, end) in the next 24 h, from calwatch
         self.flashing = asyncio.Lock()  # one flash and its notice at a time: flashes share one slot
         self.sound_stop = None  # the task that stops a played sound
@@ -198,13 +199,16 @@ class Clock:
         except Exception as e:
             log.warning("countdown failed: %s", e)
 
-    async def write(self, data):
+    async def write(self, data, quiet=None):
+        """quiet, for a notice: the seconds the screens wait after it instead of statusring.QUIET_AFTER_S. An alert
+        written before it keeps its own wait, one that took the link while this waited for it too."""
         if not self.connected:
             raise ConnectionError("clock not connected")
         async with self.lock:
             await self.client.write_gatt_char(CHAR, data, response=True)
         if data[:1] in (bytes([NOTIFY]), bytes([TIMER])):
-            self.last_alert = time.time()
+            now = time.time()
+            self.last_alert = now if quiet is None else max(self.last_alert, now - statusring.QUIET_AFTER_S + quiet)
 
     @property
     def connected(self):
@@ -300,13 +304,13 @@ class Clock:
                 except Exception as e:
                     log.warning("%s: removing the flash failed (try %d): %s", self.name, attempt, e)
 
-    async def show(self, data, flash=False):
-        """Send a notice; with flash, the light flash first (for something due now)."""
+    async def show(self, data, flash=False, quiet=None):
+        """Send a notice; with flash, the light flash first (for something due now). quiet: see write."""
         if not flash:
-            return await self.write(data)
+            return await self.write(data, quiet)
         async with self.flashing:
             await self.flash()
-            await self.write(data)
+            await self.write(data, quiet)
 
     def held(self, flash, waits, text):
         """Whether an alert marked waits is held back: while a stopwatch runs here only it shows, and of what
@@ -316,13 +320,23 @@ class Clock:
             return True
         return False
 
-    async def notify(self, flash=False, waits=False, **fields):
-        """Send a notice (see show); with waits, not while a stopwatch runs (held). True if it was sent."""
+    async def notify(self, flash=False, waits=False, quiet=None, **fields):
+        """Send a notice (see show); with waits, not while a stopwatch runs (held). quiet: the seconds the screens
+        wait after it (write), and then they're woken (a stopwatch's notices: short, and a start or stop changes what
+        belongs on the clock). True if it was sent."""
         data = self.notice(**fields)  # bad names fail before anything is sent
         if self.held(flash, waits, fields.get("text")):
             return False
-        await self.show(data, flash)
+        await self.show(data, flash, quiet)
+        if quiet is not None:  # half a second after the wait ends, an earlier alert's longer one too
+            ends_in = self.last_alert + statusring.QUIET_AFTER_S - time.time()
+            asyncio.get_running_loop().call_later(max(0.0, ends_in) + 0.5, self.wake)
         return True
+
+    def wake(self):
+        """End the screen loops' nap (statusring.nap), so they look at what belongs on the clock now."""
+        woken, self.woken = self.woken, asyncio.Event()
+        woken.set()
 
     async def play(self, sound):
         """Play one of the clock's sounds by name (NoneSound stops it) and stop it after SOUND_S."""
@@ -510,6 +524,7 @@ def make_app(clocks, shop_url=None, checks=None):
         if item and item.get("checkin") and checks:  # clearing a check-in is confirming it, on every clock
             return web.json_response({"cleared": 1, "say": await checks.done(key=item["checkin"])})
         cleared = clock.unread.clear(body.get("id"))
+        clock.wake()  # a running stopwatch cleared: the other screens come back at once
         await clock.refresh_ring()
         return web.json_response({"cleared": cleared})
 
