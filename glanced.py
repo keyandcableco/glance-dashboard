@@ -174,9 +174,12 @@ class Clock:
     async def refresh_ring(self):
         """Put the wanted countdown on the ring (a running staged timer first, else the soonest);
         stop it if none is left. Called on every change and every 20 s, so the next one takes over
-        when one ends or is cleared."""
+        when one ends or is cleared. While a stopwatch runs (only it shows) the others wait for its stop,
+        but for a running staged timer: its stage changes ring on the clock's own timer, and nowhere else."""
         now = time.time()
         wanted = [i for i in self.unread.items if i.get("ring_due", 0) > now]
+        if stopwatch.holding(self):
+            wanted = [i for i in wanted if i.get("stages")]
         # a running staged timer first (its stage labels are the point), then the soonest due
         best = min(wanted, key=lambda i: (not i.get("stages"), i["ring_due"]), default=None)
         if best is None:
@@ -305,8 +308,21 @@ class Clock:
             await self.flash()
             await self.write(data)
 
-    async def notify(self, flash=False, **fields):
-        await self.show(self.notice(**fields), flash)  # bad names fail before anything is sent
+    def held(self, flash, waits, text):
+        """Whether an alert marked waits is held back: while a stopwatch runs here only it shows, and of what
+        waits only an alert with the light flash, due now, still comes through (stopwatch.py)."""
+        if waits and not flash and stopwatch.holding(self):
+            log.info("%s: held while the stopwatch runs: %s", self.name, text)
+            return True
+        return False
+
+    async def notify(self, flash=False, waits=False, **fields):
+        """Send a notice (see show); with waits, not while a stopwatch runs (held). True if it was sent."""
+        data = self.notice(**fields)  # bad names fail before anything is sent
+        if self.held(flash, waits, fields.get("text")):
+            return False
+        await self.show(data, flash)
+        return True
 
     async def play(self, sound):
         """Play one of the clock's sounds by name (NoneSound stops it) and stop it after SOUND_S."""
@@ -361,16 +377,20 @@ class Clock:
             await self.client.write_gatt_char(CHAR, SETTINGS_CMD + s.SerializeToString(), response=True)
         return await self.read_settings()
 
-    async def alert(self, source, keep=False, flash=False, **fields):
+    async def alert(self, source, keep=False, flash=False, waits=False, **fields):
         """Show an alert (with flash, the light flash first); with keep, also add it to the unread list
         (even if the clock is offline). The same text again from the same source counts up the item
-        already there, and shows the count. Bad names fail before anything is stored."""
+        already there, and shows the count. Bad names fail before anything is stored. With waits, it isn't
+        shown while a stopwatch runs (held), but kept all the same. True if it was shown."""
         data = self.notice(**fields)
         if keep:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
             if item.get("count", 1) > 1:
                 data = self.notice(**{**fields, "text": unread.shown(item)})
+        if self.held(flash, waits, fields.get("text")):
+            return False
         await self.show(data, flash)
+        return True
 
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
@@ -446,9 +466,10 @@ def make_app(clocks, shop_url=None, checks=None):
         if not body.get("text"):
             return web.json_response({"error": "text required"}, status=400)
         fields = {k: body[k] for k in ("text", "color", "anim", "sound", "mode", "priority") if k in body}
-        try:
-            await clock.alert(str(body.get("source", "api")), keep=bool(body.get("keep")), flash=bool(body.get("flash")),
-                              strict=True, **fields)
+        source = str(body.get("source", "api"))
+        try:  # held while a stopwatch runs, unless flashed or sent from the panel (typed there: Greg's own)
+            shown = await clock.alert(source, keep=bool(body.get("keep")), flash=bool(body.get("flash")),
+                                      waits=source != "panel", strict=True, **fields)
         except ValueError as e:  # unknown icon, color, animation or sound name
             return web.json_response({"error": str(e)}, status=400)
         except (KeyError, TypeError) as e:
@@ -456,7 +477,7 @@ def make_app(clocks, shop_url=None, checks=None):
         except Exception as e:
             return web.json_response({"error": str(e)}, status=503)
         log.info("%s: notify: %s", clock.name, fields)
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True, **({} if shown else {"held": "a stopwatch is running"})})
 
     async def play_sound(request):
         """{"sound": a name from /options}: play it on the clock for a few seconds; NoneSound stops it."""
@@ -1056,6 +1077,8 @@ async def main():
                     "replay": lambda clock=clock: unread.replay(clock),
                     "pickups": lambda clock=clock: pickups.watch(clock), "nudges": lambda clock=clock: nudges.watch(clock),
                     "stopwatch": lambda clock=clock: stopwatch.watch(clock),
+                    "stopwatch screen": lambda clock=clock: statusring.watch(
+                        clock, stopwatch.screen, stopwatch.screen_bytes, stopwatch.SCREEN_SLOT, "stopwatch screen", None),
                     "ring": lambda clock=clock: statusring.watch(clock), "schedule": lambda clock=clock: schedulering.watch(clock),
                     "animation": lambda clock=clock: animscreen.watch(clock),
                     "screensaver": lambda clock=clock: screensaver.watch(clock), "words": lambda clock=clock: ringwords.watch(clock),

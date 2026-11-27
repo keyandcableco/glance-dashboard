@@ -12,9 +12,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import time  # noqa: E402
+
 import brain  # noqa: E402
 import clockvoice  # noqa: E402
+import forecast  # noqa: E402
 import glanced  # noqa: E402
+import pickups  # noqa: E402
 import statusring  # noqa: E402
 import stopwatch  # noqa: E402
 import unread  # noqa: E402
@@ -40,6 +44,9 @@ class StandInClock:
         self.sent.append(kw)
 
     async def refresh_ring(self):
+        pass
+
+    async def countdown(self, due, owner, text):
         pass
 
 
@@ -104,14 +111,20 @@ class Arc(unittest.TestCase):
         self.assertEqual(stopwatch.arc([older, newer], T0 + 300), [(1, 12, 1)])
         self.assertEqual(stopwatch.arc([sw(stopped=T0 + 60)], T0 + 120), [])
 
-    def test_on_the_status_ring(self):
+    def test_alone_on_the_status_ring(self):  # only the stopwatch shows: no unread items, no focus stretch
         clock = type("C", (), {})()
-        clock.unread = type("U", (), {"items": [sw("GLUE")]})()
+        glue = sw("GLUE")
+        clock.unread = type("U", (), {"items": [{"id": "m", "text": "ORDER", "color": "Red"}, glue]})()
+        clock.focus = (T0, 75 * 60)
         segs = statusring.picture(clock, T0 + 15 * 60)
-        self.assertEqual(statusring.ring_of(segs[0]), 0)  # the item itself, still first: it pulses
-        arc = [s for s in segs if statusring.ring_of(s) == 1]
-        self.assertEqual(arc, [statusring.segment(8, 12, "Google26", 1)])
-        self.assertEqual(arc[0] >> 16, pb.Color.Value("Google26"))
+        self.assertEqual(segs, (statusring.segment(8, 12, "Google26", 1),))
+        self.assertEqual(segs[0] >> 16, pb.Color.Value("Google26"))
+        scene = pb.CustomScene()
+        scene.ParseFromString(statusring.scene_bytes(segs)[4:])
+        self.assertEqual(len(scene.object), 1)  # the arc alone: no pulse
+        glue["stopped"] = T0 + 15 * 60  # stopped: the items and the focus stretch are back, and no arc
+        segs = statusring.picture(clock, T0 + 16 * 60)
+        self.assertEqual([statusring.ring_of(s) for s in segs], [0, 0, 3])
 
 
 class ClearAll(unittest.TestCase):
@@ -344,6 +357,234 @@ class Bridge(unittest.TestCase):
                 self.assertEqual(r["reply"], "Cancelled the glue stopwatch.")
             self.assertEqual(clock.unread.items, [])
         self.run_app(steps)
+
+
+class Done(Exception):
+    """Ends a watcher's loop in a test."""
+
+
+def cut_sleeps(module, steps):
+    """module's asyncio.sleep cut out: each call runs the next of steps (a function changing the clock, or None)
+    at once, and raises Done when they run out."""
+    calls = iter(steps)
+
+    async def sleep(_seconds):
+        step = next(calls, Done)
+        if step is Done:
+            raise Done
+        if step:
+            step()
+    return mock.patch.object(module.asyncio, "sleep", sleep)
+
+
+class ScreenClock:
+    """What statusring.watch and forecast.watch use of glanced's Clock (every screen switched on), recording the
+    writes."""
+    def __init__(self, items=()):
+        self.name = "shop"
+        self.unread = type("U", (), {})()
+        self.unread.items = list(items)
+        self.client, self.connected, self.last_alert, self.ring = object(), True, 0.0, None
+        self.screens = type("S", (), {"on": staticmethod(lambda screen: True)})()
+        self.writes = []
+
+    async def write(self, data):
+        self.writes.append(bytes(data))
+
+
+def real_clock(folder):
+    """glanced's own Clock on a list in folder, what it would show or write recorded instead."""
+    clock = glanced.Clock("stand-in-test", "00:00:00:00:00:00")
+    clock.unread.path, clock.unread.items = Path(folder) / "unread.json", []
+    clock.shown, clock.writes = [], []
+
+    async def show(data, flash=False):
+        clock.shown.append((data, flash))
+
+    async def write(data):
+        clock.writes.append(bytes(data))
+    clock.show, clock.write = show, write
+    return clock
+
+
+class OnlyTheStopwatch(unittest.TestCase):
+    """While one runs only the stopwatch shows (Greg, 2026-11-27): its arc and minutes, the alerts due now and
+    texts; the other screens, the replay, countdowns and the rest wait for its stop."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
+    def test_holding(self):
+        clock = StandInClock(self.folder.name)
+        self.assertFalse(stopwatch.holding(clock))
+        clock.unread.items = [sw("GLUE", stopped=T0 + 60), {"id": "bad", "kind": "stopwatch", "text": "X"}]
+        self.assertFalse(stopwatch.holding(clock))  # stopped, or damaged
+        clock.unread.items.append(sw("BREAD", id="b"))
+        self.assertTrue(stopwatch.holding(clock))
+
+    def test_screen_words(self):
+        seconds = (0, 59, 60, GLUE_S, 3599, 3600, 3900, 10 * 3600 - 1)
+        words = [stopwatch.screen_words(s) for s in seconds]
+        self.assertEqual(words, ["0 MIN", "0 MIN", "1 MIN", "23 MIN", "59 MIN", "1H 00M", "1H 05M", "9H 59M"])
+        self.assertTrue(all(len(w) <= 6 for w in words))  # longer scrolls on the clock
+
+    def test_screen_picture_and_bytes(self):
+        clock = StandInClock(self.folder.name)
+        self.assertEqual(stopwatch.screen(clock, T0), ())
+        clock.unread.items = [sw("GLUE", id="a"), sw("BREAD", start=T0 + 600, id="b")]
+        self.assertEqual(stopwatch.screen(clock, T0 + 600 + GLUE_S), ("23 MIN",))  # the newest one's
+        data = stopwatch.screen_bytes(("23 MIN",))
+        self.assertEqual(data[:4], bytes([7, 16, 16, 9]))  # ForecastScene, priority 16, text only, slot 9
+        scene = pb.ForecastScene()
+        scene.ParseFromString(data[4:])
+        self.assertEqual((scene.template, len(scene.values)), (b"23 MIN", 48))
+
+    def test_shows(self):
+        clock = StandInClock(self.folder.name)
+        clock.screens = type("S", (), {"on": staticmethod(lambda screen: screen != "forecast")})()
+        everything = ("status", "schedule", "animation", "screensaver", "claude", "words")
+        self.assertEqual([statusring.shows(clock, s) for s in everything + (None,)], [True] * 7)
+        clock.unread.items = [sw("GLUE")]
+        self.assertEqual([statusring.shows(clock, s) for s in everything + (None,)], [True] + [False] * 5 + [True])
+        clock.screens = type("S", (), {"on": staticmethod(lambda screen: False)})()
+        self.assertFalse(statusring.shows(clock, "status"))  # switched off stays off
+
+    def test_screens_leave_and_come_back(self):
+        clock = ScreenClock()
+
+        def start():
+            clock.unread.items.append(sw("GLUE", start=time.time()))
+
+        def stop():
+            clock.unread.items[-1]["stopped"] = time.time()
+
+        async def run():
+            with cut_sleeps(statusring, [None, start, stop]), self.assertRaises(Done):
+                await statusring.watch(clock, lambda c, now: ("face",), lambda want: b"FACE", 8, "claude face", "claude")
+        asyncio.run(run())
+        self.assertEqual(clock.writes, [b"FACE", bytes([33, 0, 0, 8]), b"FACE"])
+
+    def test_minutes_screen(self):
+        clock = ScreenClock()
+
+        def start():
+            clock.unread.items.append(sw("GLUE", start=time.time() - GLUE_S))
+
+        def stop():
+            clock.unread.items[-1]["stopped"] = time.time()
+
+        async def run():
+            with cut_sleeps(statusring, [None, start, stop]), self.assertRaises(Done):
+                await statusring.watch(clock, stopwatch.screen, stopwatch.screen_bytes, stopwatch.SCREEN_SLOT,
+                                       "stopwatch screen", None)
+        asyncio.run(run())
+        delete = bytes([33, 0, 0, 9])
+        self.assertEqual([clock.writes[0], clock.writes[2]], [delete, delete])  # a leftover cleared; gone at the stop
+        scene = pb.ForecastScene()
+        scene.ParseFromString(clock.writes[1][4:])
+        self.assertEqual((clock.writes[1][:4], scene.template), (bytes([7, 16, 16, 9]), b"23 MIN"))
+        self.assertEqual(len(clock.writes), 3)
+
+    def test_forecast_steps_aside(self):
+        clock = ScreenClock([sw("GLUE", start=time.time())])
+
+        def stop():
+            clock.unread.items[0]["stopped"] = time.time()
+
+        async def run():
+            with mock.patch.object(forecast, "nws_hours", mock.AsyncMock(return_value=[60] * 24)), \
+                    cut_sleeps(forecast, [None, stop]), self.assertRaises(Done):
+                await forecast.watch(clock, {"every_minutes": 0})
+        asyncio.run(run())
+        self.assertEqual(clock.writes[0], bytes([33, 0, 0, forecast.SLOT]))
+        self.assertEqual(clock.writes[1][:4], bytes([forecast.FORECAST, 16, forecast.RING_AND_TEXT, forecast.SLOT]))
+        self.assertEqual(len(clock.writes), 2)
+
+    def test_replay_waits(self):
+        clock = StandInClock(self.folder.name)
+        glue = sw("GLUE", start=time.time())
+        clock.unread.items = [{"id": "m", "text": "ORDER", "source": "mail"}, glue]
+
+        def stop():
+            glue["stopped"] = time.time()
+
+        async def run():  # a pass while it runs shows nothing; the one after the stop shows both
+            with cut_sleeps(unread, [None, stop, None, None]), self.assertRaises(Done):
+                await unread.replay(clock)
+        asyncio.run(run())
+        self.assertEqual([kw["text"] for kw in clock.sent], ["ORDER", glue["text"]])
+
+    def test_what_waits(self):
+        async def run():
+            clock = real_clock(self.folder.name)
+            self.assertTrue(await clock.notify(text="PICKUP 10 MIN SAM", waits=True))  # no stopwatch: shown
+            clock.unread.items.append(sw("GLUE", start=time.time()))
+            self.assertFalse(await clock.notify(text="PICKUP 10 MIN SAM", waits=True))  # a warning: held
+            self.assertTrue(await clock.notify(text="PICKUP NOW SAM", waits=True, flash=True))  # due now
+            self.assertTrue(await clock.notify(text="GLUE 3:12"))  # unmarked: the stopwatch's own, answers
+            self.assertFalse(await clock.alert("mail", keep=True, waits=True, text="ORDER"))
+            self.assertEqual(clock.unread.items[-1]["text"], "ORDER")  # listed for after the stop
+            self.assertTrue(await clock.alert("text", keep=True, text="{heart} SAM"))  # texts get through
+            with self.assertRaises(ValueError):  # bad names still fail, held or not
+                await clock.notify(text="X", color="NoSuchColour", waits=True)
+            self.assertEqual([(b"NOW" in data, flash) for data, flash in clock.shown],
+                             [(False, False), (True, True), (False, False), (False, False)])
+        asyncio.run(run())
+
+    def test_countdowns_wait_but_a_staged_timer(self):
+        async def run():
+            clock = real_clock(self.folder.name)
+            now = time.time()
+            timer = {"id": "t", "kind": "timer", "text": "TIMER", "ring_due": now + 900, "ring_text": "GLUE SET"}
+            clock.unread.items = [timer, sw("GLUE", start=now, id="sw")]
+            clock.ring, clock.ring_unknown = (timer["ring_due"], "t"), False  # it was counting down
+            await clock.refresh_ring()
+            self.assertEqual((clock.writes, clock.ring), ([bytes([glanced.TIMER_STOP, 0, 0, 0])], None))
+            staged = {"id": "st", "kind": "stages", "text": "CAPS", "start": now, "stages": [["50V", 600], ["75V", 600]],
+                      "ring_due": now + 1200, "ring_text": "CAPS"}
+            clock.unread.items.append(staged)
+            await clock.refresh_ring()
+            self.assertEqual(clock.ring, (staged["ring_due"], "st"))  # its stage changes ring on the clock's own timer
+            clock.unread.items.remove(staged)
+            clock.unread.items[1]["stopped"] = time.time()  # stopped: the timer comes back
+            await clock.refresh_ring()
+            self.assertEqual((clock.ring, clock.writes[-1][0]), ((timer["ring_due"], "t"), glanced.TIMER))
+        asyncio.run(run())
+
+    def test_pickup_warning_waits_and_now_flashes(self):
+        clock = StandInClock(self.folder.name)
+        now = time.time()
+        pickup = {"id": "p", "kind": "pickup", "name": "SAM", "text": "PICKUP SAM", "due": now + 300, "fired": [],
+                  "time": now}
+        clock.unread.items = [pickup, sw("GLUE", start=now)]
+
+        def due():
+            pickup["due"] = time.time() - 1
+
+        async def run():
+            with cut_sleeps(pickups, [None, due]), self.assertRaises(Done):
+                await pickups.watch(clock)
+        asyncio.run(run())
+        self.assertEqual([(kw["text"], kw["flash"], kw["waits"]) for kw in clock.sent],
+                         [("PICKUP 10 MIN SAM", False, True), ("PICKUP NOW SAM", True, True)])
+
+    def test_notify_api(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def run():
+            clock = real_clock(self.folder.name)
+            clock.unread.items = [sw("GLUE", start=time.time())]
+            async with TestClient(TestServer(glanced.make_app({"shop": clock}))) as client:
+                async def post(body):
+                    r = await client.post("/notify", json=body)
+                    return r.status, await r.json()
+                self.assertEqual(await post({"text": "GLANCE-CLOCK", "color": "Darkorange", "priority": "critical"}),
+                                 (200, {"ok": True, "held": "a stopwatch is running"}))  # a Claude session waiting
+                self.assertEqual(await post({"text": "BACK IN 5", "source": "panel"}), (200, {"ok": True}))
+                self.assertEqual(await post({"text": "FIRE", "flash": True}), (200, {"ok": True}))
+            self.assertEqual([b"GLANCE" in data for data, _flash in clock.shown], [False, False])
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

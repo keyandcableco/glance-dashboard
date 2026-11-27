@@ -40,21 +40,28 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   takes the ring ahead of other countdowns (their alerts still fire), alerts once at the end, and can be
   renamed or cancelled but not moved.
 - **Stopwatch** ("hey glance, stopwatch for the glue", "how long's the stopwatch?", "stop the stopwatch", or
-  the panel): counts up. The clock's own timer only counts down, so the clock can't tick its seconds:
-  it's an unread item whose text gives its minutes ("GLUE 23 MIN") in the replay, and the status ring
-  lights the minutes behind the minute hand from where it stood at the start, a full ring an hour, with a
-  pip a whole hour. Started, asked about or stopped, the clock shows the time to the second once
-  ("GLUE 23:41"); the panel ticks it live. A stopped one leaves the list 10 minutes later; a running one
-  stays through a clear-all and stops itself after 24 hours. One per name.
+  the panel): counts up. The clock's own timer only counts down, so the clock can't tick its seconds.
+  While one runs, the clock shows only it: the status ring lights its minutes behind the minute hand
+  from where it stood at the start, a full ring an hour, with a pip a whole hour, and a text screen gives
+  them in words ("23 MIN", "1H 05M"), each in its turn with the time. Every other screen leaves the turn,
+  and the replay and the ring countdowns wait (but for a running staged timer, whose stages ring on the
+  clock's own timer). Only alerts due now, which come with the light flash, get through: a pickup,
+  drop-off, timer, hard stop or check-in due, a calendar event starting; texts from the people you chose
+  do too, and so do the answers to what you say or do on the panel. Everything else is held back until
+  it's stopped or cancelled: what goes on the unread list (mail, follow-ups) shows in the replay after,
+  and warnings, nudges and other passing alerts are skipped. Started, asked about or
+  stopped, the clock shows the time to the second once ("GLUE 23:41"); the panel ticks it live. A stopped
+  one leaves the list 10 minutes later; a running one stays through a clear-all and stops itself after 24
+  hours. One per name.
 - **Forecast graph**: the next 24 hours of humidity, temperature or chance of rain drawn around the ring
   by the clock's own forecast display, with the current value on the text line (US National Weather
   Service, or Open-Meteo for non-commercial use elsewhere). It's on the clock part of the time, by
   default 2 minutes in every 10 (`every_minutes`, `show_minutes`; `every_minutes = 0` for always).
 - **Unread list** that replays silently every 5 minutes until cleared.
 - **Status ring**, always on under the clock's time and date: one colored segment per unread item on the
-  outer ring (the oldest 12; the oldest one pulses), a running stopwatch's minutes on the next two rings,
-  and, while break reminders are on, your current active stretch growing toward the break nudge on the
-  inner ring. It steps aside for alerts.
+  outer ring (the oldest 12; the oldest one pulses) and, while break reminders are on, your current active
+  stretch growing toward the break nudge on the inner ring; while a stopwatch runs, only its minutes on the
+  next two rings. It steps aside for alerts.
 - **Animation screen**: the clock's own fire animation over its time while a burn-in runs (a timer or
   staged timer with "burn" in its name or any stage), and a holiday animation on holidays.
 - **Screensaver** (off unless switched on): something different each time its screen comes round: the
@@ -80,7 +87,8 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   picks the next one, often the same one again). Switch each of the last seven on or off per clock on the
   panel (it's kept in `screens-<name>.json`); `status_ring = false`, `schedule_ring = false`,
   `animation_screen = false`, `screensaver = true` or `words_screen = false` in a clock's section only sets
-  where it starts.
+  where it starts. While a stopwatch runs, all but the status ring leave the turn, and its text screen
+  joins it (see Stopwatch).
 - **Hyperfocus nudges**: a break reminder after a long stretch of keyboard/mouse activity, wrap-up and
   closing-time nudges. Snooze from the panel.
 - **Voice**: `clockvoice.py` takes a transcribed sentence ("Sam's swinging by for the Juno after lunch").
@@ -187,7 +195,7 @@ All on `http://127.0.0.1:8740`; every call takes an optional `clock` (name), def
 
 | Call | Body / query | |
 |---|---|---|
-| `POST /notify` | `text, color, anim, sound, mode, priority, keep, flash` | Show an alert; `keep` adds it to unread, `flash` opens with the light flash |
+| `POST /notify` | `text, color, anim, sound, mode, priority, keep, flash, source` | Show an alert; `keep` adds it to unread, `flash` opens with the light flash. While a stopwatch runs it's held (the answer says `held`; kept all the same) unless it has `flash` or `source` is `panel` |
 | `POST /pickup` | `kind` (`pickup`, `dropoff`, `timer` or `stop`), `name`, `when` (`40m`, `30s`, `1h30`, `2:30pm`, `14:30`) | |
 | `POST /dropoff/arrived` | `id` (an unread item's) or `what` (words from its text) | A drop-off has come in: off the clock, confirmed in the shop app; returns `say` |
 | `POST /stages` | `name`, `stages` (`[["50V", 15], …]` or `[{"label", "minutes"}]`), `repeat` | Up to 20 stages |

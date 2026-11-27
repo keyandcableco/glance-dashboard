@@ -68,6 +68,8 @@ async def replay(clock):
     while True:
         await asyncio.sleep(REPLAY_MINUTES * 60)
         for item in list(clock.unread.items):
+            if stopwatch.holding(clock):  # only the stopwatch shows while one runs: the replay waits for its stop
+                break
             if item not in clock.unread.items:  # cleared mid-pass
                 continue
             try:

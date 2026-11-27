@@ -133,8 +133,9 @@ def schedule(item, due):
         item.pop(key, None)
 
 
-async def add(clock, name, when, kind="pickup", due=None):
-    """when as parse_when takes it, or due (epoch seconds) instead."""
+async def add(clock, name, when, kind="pickup", due=None, waits=False):
+    """when as parse_when takes it, or due (epoch seconds) instead. waits: its "added" alert isn't an answer to
+    something just said or done (a shop-app pickup coming onto the clock), so it waits while a stopwatch runs."""
     spec = KINDS[kind]
     due = parse_when(when) if due is None else due
     item = clock.unread.add({"text": "", **spec["look"]}, kind)
@@ -144,7 +145,7 @@ async def add(clock, name, when, kind="pickup", due=None):
     log.info("%s added: %s", kind, item["text"])
     await start_ring(clock, item)
     try:
-        await clock.notify(text=item["text"], **spec["look"], **alert_of(kind))
+        await clock.notify(text=item["text"], **spec["look"], **alert_of(kind), waits=waits)
     except Exception as e:
         log.warning("%s alert failed: %s", kind, e)
     return item
@@ -344,9 +345,9 @@ async def watch(clock):
             stage, sound = owed
             name = item.get("name", "")
             words = (spec["label"], stage, name) if spec["label"] else (item.get("say") or name, stage)  # "MEDS NOW"
-            try:
-                await clock.notify(text=" ".join(filter(None, words))[:120],
-                                   **spec["look"], sound=sound, priority=ALERT["priority"], flash=stage == "NOW")
+            try:  # while a stopwatch runs only the flashed NOW gets through; a warning is skipped, not put off
+                await clock.notify(text=" ".join(filter(None, words))[:120], **spec["look"], sound=sound,
+                                   priority=ALERT["priority"], flash=stage == "NOW", waits=True)
                 log.info("%s %s: %s", spec["label"], stage, name)
             except Exception as e:
                 log.warning("%s alert failed: %s", spec["label"], e)

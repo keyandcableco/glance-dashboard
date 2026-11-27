@@ -235,7 +235,7 @@ async def exchange(clocks, url, state, now):
             kind = "dropoff" if p.get("kind") == "dropoff" else "pickup"
             name = with_instrument(str(p.get("name") or ("Drop-off" if kind == "dropoff" else "Pickup")), p, kind)
             state["seen"][sid] = due  # before the add's awaits: a clear during them is caught
-            item = await pickups.add(first, name, None, kind, due=due)
+            item = await pickups.add(first, name, None, kind, due=due, waits=True)
             item["shop_id"], item["shop_sent"] = sid, [name, round(due)]
             first.unread._save()
             log.info("%s: %s from the shop app: %s", first.name, kind, item["text"])

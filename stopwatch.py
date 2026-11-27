@@ -4,22 +4,39 @@ panel's Stopwatch box (POST /stopwatch).
 
 The clock's own timer only counts down, and it's the only thing on the clock that counts by itself, so a
 stopwatch can't tick its seconds there. A stopwatch is an unread item (kind "stopwatch") whose text says how
-long it has run in whole minutes ("GLUE 23 MIN", "STOPWATCH 1 HR 5 MIN"), kept up to date by watch(): its
-colour sits on the status ring's outer ring and the 5-minute replay shows its minutes. The status ring also
-draws arc(): lights behind the minute hand from where it stood at the start, one every LED_S, a full ring an
-hour, and a pip on the next ring in for each whole hour. Started, asked about or stopped, the clock shows its
-time to the second once ("GLUE 0:00", "GLUE 23:41"); the panel ticks it live.
+long it has run in whole minutes ("GLUE 23 MIN", "STOPWATCH 1 HR 5 MIN"), kept up to date by watch() for the
+panel's list and Haiku. While it runs the status ring draws only arc(): lights behind the minute hand from
+where it stood at the start, one every LED_S, a full ring an hour, and a pip on the next ring in for each
+whole hour; a text screen gives its minutes. Started, asked about or stopped, the clock shows its time to the
+second once ("GLUE 0:00", "GLUE 23:41"); the panel ticks it live.
 
 A stopped one keeps its time on the list ("GLUE 23:41") and leaves it CLEAR_MINUTES after it stopped, like a
 finished timer. A running one stays through a clear-all ("clear notifications": unread.Unread.clear) and
 stops itself after MAX_HOURS. Several can run, one per name; the arc is the newest one's.
+
+While one runs, the clock shows only it (Greg, 2026-11-27: "When there's a stopwatch running on the glance, I
+want to just see the countdown. I don't want to see anything else until I say stop"); holding() says so:
+- every other screen leaves the turn (statusring.shows, forecast.watch); the status ring draws only the arc,
+  and a text screen in SCREEN_SLOT gives the minutes ("23 MIN": screen), each in its turn with the time;
+- the replay waits (unread.replay), and so do the ring countdowns, but for a running staged timer, whose
+  stage changes ring on the clock's own timer (Clock.refresh_ring);
+- an alert marked waits is held unless it comes with the light flash, i.e. it's due now: a pickup, drop-off,
+  timer, hard stop or check-in due, a calendar event starting (Clock.alert, Clock.notify). Unmarked, so they
+  still show: texts from the people set up in [texts], the answers to what's said or done on the panel, and
+  this stopwatch's own notices.
+Stopping or cancelling it (or MAX_HOURS) brings everything back. A held alert that was kept (mail, a
+follow-up, a /notify with keep) waits on the unread list for the replay; one that wasn't (a warning, a nudge, a
+Claude session's alert) is skipped, as the calendar's and pickups' warnings are marked sent.
 """
 import asyncio
+import calendar
+import datetime
 import logging
 import re
+import struct
 import time
 
-from glance import clock_text
+from glance import clock_text, pb
 
 KIND = SOURCE = "stopwatch"
 LABEL = "STOPWATCH"
@@ -34,6 +51,10 @@ ARC_RING, HOUR_RING = 1, 2  # ring 0 has the unread items, ring 3 the focus stre
 HOUR_PX, HOUR_GAP, MAX_HOUR_PIPS = 2, 2, 12
 NAME_CHARS = 24
 IGNORED = {"stopwatch", "stop", "watch", "the", "a", "an", "my", "this", "that", "for", "on", "one", "timer"}
+SCREEN_SLOT = 9  # the minutes' text screen while one runs; bench scripts mustn't use it
+FORECAST, TEXT_ONLY = 7, 16  # a ForecastScene drawn as text only: "OPEN" showed so over the status ring (2026-11-05)
+SCREEN_PRIORITY = 16  # as the other screens (statusring.PRIORITY): it waits for its turn
+SCREEN_RGB = 0xEFD29B  # pale gold as on the panel; a ForecastScene's colours are RGB, for a graph text only lacks
 
 log = logging.getLogger("glanced.stopwatch")
 
@@ -41,6 +62,16 @@ log = logging.getLogger("glanced.stopwatch")
 def running(item):
     """A stopwatch still going: kept through a clear-all. One without a start time (a damaged file) isn't."""
     return item.get("kind") == KIND and not item.get("stopped") and isinstance(item.get("start"), (int, float))
+
+
+def holding(clock):
+    """Whether a stopwatch runs on this clock, so that only it shows there (see the top)."""
+    return any(running(i) for i in clock.unread.items)
+
+
+def newest(items):
+    """The newest running stopwatch, the one the arc and the text screen show; None when none runs."""
+    return max((i for i in items if running(i)), key=lambda i: i["start"], default=None)
 
 
 def elapsed(item, now):
@@ -210,10 +241,9 @@ def arc(items, now):
     o'clock; [] when none runs. On ARC_RING the lights run clockwise from where the minute hand stood at its
     start (LED 0 is 12 o'clock), one every LED_S and at least one, so the mark shows from the start: they end
     just behind the hand. Each whole hour is a pip on HOUR_RING, from that mark, and the arc starts over."""
-    run = [i for i in items if running(i) and isinstance(i.get("start"), (int, float))]
-    if not run:
+    item = newest(items)
+    if item is None:
         return []
-    item = max(run, key=lambda i: i["start"])
     t = time.localtime(item["start"])
     zero = int((t.tm_min + t.tm_sec / 60) * LEDS / 60) % LEDS
     hours, within = divmod(elapsed(item, now), 3600)
@@ -228,6 +258,34 @@ def wrap(ring, first, lights):
     if first + lights <= LEDS:
         return [(ring, first, lights)]
     return [(ring, first, LEDS - first), (ring, 0, first + lights - LEDS)]
+
+
+def screen_words(seconds):
+    """'0 MIN', '23 MIN', '1H 05M': the text screen's words. Six characters or fewer up to 10 hours, since
+    longer text scrolls on the clock; the name stays off for the same reason."""
+    m = int(seconds // 60)
+    if m < 60:
+        return f"{m} MIN"
+    h, m = divmod(m, 60)
+    return f"{h}H {m:02d}M"
+
+
+def screen(clock, now):
+    """The text screen's picture for statusring.watch: (words,) for the newest running stopwatch, () when none
+    runs, which deletes the slot."""
+    item = newest(clock.unread.items)
+    return (screen_words(elapsed(item, now)),) if item else ()
+
+
+def screen_bytes(picture):
+    """The words as a ForecastScene in text-only mode in SCREEN_SLOT. Its template is plain ASCII (the clock
+    reads 0x08 as the hour's value and 0xC2 as an icon; the words have neither); the hourly values go unshown."""
+    words, = picture
+    hour = datetime.datetime.now().replace(minute=0, second=0, microsecond=0)
+    scene = pb.ForecastScene(timestamp=calendar.timegm(hour.timetuple()),  # local wall time as if UTC, as forecast.py
+                             minColor=SCREEN_RGB, maxColor=SCREEN_RGB, min=0, max=1,
+                             values=struct.pack("<24h", *[0] * 24), template=words.encode("ascii"))
+    return bytes([FORECAST, SCREEN_PRIORITY, TEXT_ONLY, SCREEN_SLOT]) + scene.SerializeToString()
 
 
 def tick(clock, now):

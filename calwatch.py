@@ -185,7 +185,7 @@ async def watch(clock):
                     await clock.countdown(start, owner, title)
                 text = stage_text(stage, start, title)
                 try:
-                    await clock.notify(text=text, **LOOK, **ALERT, flash=stage == 0)
+                    await clock.notify(text=text, **LOOK, **ALERT, flash=stage == 0, waits=True)  # the start gets through a stopwatch
                     log.info("calendar alert: %s", text)
                 except Exception as e:
                     log.warning("calendar alert failed: %s", e)

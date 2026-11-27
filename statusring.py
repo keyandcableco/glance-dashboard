@@ -1,10 +1,11 @@
 """Status ring: an always-on drawing on the LED rings, under the clock's own time and date.
 
 Outer ring (0): one 3-pixel segment per unread item (the oldest MAX_ITEMS), from 12 o'clock, in the
-item's own color; the oldest one pulses. Rings 1 and 2, while a stopwatch runs: its minutes as lights behind
-the minute hand from where it stood at the start, and a pip a whole hour (stopwatch.arc). Inner ring (3): the
-current active stretch growing toward the break nudge in ARC_STEPS steps (green, then orange past FOCUS_WARN of
-the way); only while break reminders are on.
+item's own color; the oldest one pulses. Inner ring (3): the current active stretch growing toward the break
+nudge in ARC_STEPS steps (green, then orange past FOCUS_WARN of the way); only while break reminders are on.
+While a stopwatch runs, only the stopwatch shows (stopwatch.holding): the ring draws just its minutes on rings 1
+and 2, as lights behind the minute hand from where it stood at the start and a pip a whole hour
+(stopwatch.arc), and every other screen but the stopwatch's text screen leaves the turn (shows).
 
 It's a custom scene in watch-face mode (8), saved in SLOT and rewritten only when the picture
 changes. It never redraws within QUIET_AFTER_S of an alert (or a countdown's start), which might cut
@@ -52,12 +53,14 @@ def color_of(item):
 
 
 def picture(clock, now):
-    """The segments to draw now: a tuple, so pictures compare."""
+    """The segments to draw now: a tuple, so pictures compare. While a stopwatch runs, its arc alone (no item
+    is on ring 0 then, so nothing pulses)."""
+    if stopwatch.holding(clock):
+        return tuple(segment(first, lights, stopwatch.LOOK["color"], ring)
+                     for ring, first, lights in stopwatch.arc(clock.unread.items, now))
     segs = []
     for i, item in enumerate(clock.unread.items[:MAX_ITEMS]):
         segs.append(segment(i * (ITEM_PX + ITEM_GAP), ITEM_PX, color_of(item), 0))
-    for ring, first, lights in stopwatch.arc(clock.unread.items, now):  # after the items: segs[0] stays the oldest
-        segs.append(segment(first, lights, stopwatch.LOOK["color"], ring))
     focus = getattr(clock, "focus", None)
     if focus:
         since, break_s = focus
@@ -118,8 +121,16 @@ def counting_down(clock, now):
     return bool(clock.ring and clock.ring[0] > now)
 
 
+def shows(clock, screen):
+    """Whether this screen belongs on the clock now: switched on (screen None: the stopwatch's text screen, which
+    has no switch), and while a stopwatch runs only the status ring and that one."""
+    if screen is None:
+        return True
+    return clock.screens.on(screen) and (screen == "status" or not stopwatch.holding(clock))
+
+
 async def watch(clock, picture=picture, scene_bytes=scene_bytes, slot=SLOT, what="status ring", screen="status"):
-    """Keep picture(clock, now) drawn in slot (empty, or the screen switched off: the slot deleted)."""
+    """Keep picture(clock, now) drawn in slot (empty, or the screen not shown now: the slot deleted)."""
     shown, shown_at, client, counting = None, 0.0, None, False
     while True:
         await asyncio.sleep(20)
@@ -133,7 +144,7 @@ async def watch(clock, picture=picture, scene_bytes=scene_bytes, slot=SLOT, what
             continue
         if counting:  # an alert just ended: put the ring back
             counting, shown = False, None
-        want = picture(clock, now) if clock.screens.on(screen) else ()
+        want = picture(clock, now) if shows(clock, screen) else ()
         if want == shown and now - shown_at < REFRESH_S:
             continue
         try:

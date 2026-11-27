@@ -411,7 +411,7 @@
           <input type="text" id="swName" maxlength="24" placeholder="What for (optional)" aria-label="What the stopwatch is for" autocomplete="off" style="flex:1;min-width:0">
           <button class="btn primary" id="swStart" style="flex:none">Start</button>
         </div>
-        <p class="hint">Counts up from now. The clock shows its minutes in the unread replay and as lights behind the minute hand on the status ring, a full ring an hour; stopped, it shows the time and leaves Unread 10 minutes later. Clear all leaves a running one alone. Or say "hey glance, start a stopwatch".</p>
+        <p class="hint">Counts up from now. While one runs the clock shows only it: lights behind the minute hand, a full ring an hour, and its minutes on the text line. The other screens, the unread replay and countdowns wait until it's stopped or cleared (a staged timer keeps counting); only alerts due now, with the red flash, and texts from the people you chose get through. Stopped, it shows the time and leaves Unread 10 minutes later. Clear all leaves a running one alone. Or say "hey glance, start a stopwatch".</p>
       </section>
 
       <section class="panel" id="secStages" aria-labelledby="hStages">
@@ -791,10 +791,18 @@ const ITEM_PX = 3, ITEM_GAP = 1, ITEM_MAX = 12;  // statusring.py: one 3-LED seg
 const ARC_STEPS = 12, FOCUS_WARN = 0.8;  // statusring.py: the active stretch on the inner ring, green then orange
 // stopwatch.py: one light every 75 s on ring 1 from where the minute hand stood at the start, a 2-LED pip a whole hour on ring 2
 const SW_COLOR = "Google26", SW_LED_S = 75, SW_ARC_RING = 1, SW_HOUR_RING = 2, SW_HOUR_PX = 2, SW_HOUR_GAP = 2, SW_MAX_PIPS = 12, SW_CLEAR_S = 600;
-function swArc(t) {  // [[ring, first LED, lights]] for the newest running stopwatch, as stopwatch.arc()
+function swNewest() {  // the newest running stopwatch, as stopwatch.newest(); while there is one the clock shows only it
   const run = S.unread.filter(i => i.kind === "stopwatch" && !i.stopped && typeof i.start === "number");
-  if (!run.length) return [];
-  const it = run.reduce((a, b) => b.start > a.start ? b : a), d = new Date(it.start * 1000);
+  return run.length ? run.reduce((a, b) => b.start > a.start ? b : a) : null;
+}
+function swWords(sec) {  // 0 MIN, 23 MIN, 1H 05M: the clock's stopwatch text screen, as stopwatch.screen_words()
+  const m = Math.floor(Math.max(0, sec) / 60);
+  return m < 60 ? `${m} MIN` : `${Math.floor(m / 60)}H ${String(m % 60).padStart(2, "0")}M`;
+}
+function swArc(t) {  // [[ring, first LED, lights]] for the newest running stopwatch, as stopwatch.arc()
+  const it = swNewest();
+  if (!it) return [];
+  const d = new Date(it.start * 1000);
   const zero = Math.floor((d.getMinutes() + d.getSeconds() / 60) * 48 / 60) % 48;
   const secs = Math.max(0, t - it.start), hours = Math.floor(secs / 3600);
   const out = [[SW_ARC_RING, zero, Math.max(1, Math.floor(secs % 3600 / SW_LED_S))]];
@@ -843,8 +851,9 @@ const setLed = ledSetter(faceLeds);
 
 function countdown(now) {  // the countdown on the clock's ring (see refresh_ring in glanced.py)
   const t = now / 1000;
-  // as on the clock: a running staged timer first, else the soonest
-  const it = S.unread.filter(i => (i.ring_due || 0) > t)
+  // as on the clock: a running staged timer first, else the soonest; while a stopwatch runs, a staged timer only
+  const holding = !!swNewest();
+  const it = S.unread.filter(i => (i.ring_due || 0) > t && (!holding || i.stages))
     .sort((a, b) => (!a.stages - !b.stages) || a.ring_due - b.ring_due)[0];
   if (it && it.stages) {  // the clock counts down the current stage
     let end = it.start;
@@ -872,18 +881,19 @@ function wedge(ring, from, span, color) {  // light `span` units clockwise from 
 function drawFace(now = Date.now()) {
   const link = !!(S.bridge && S.status && S.status.connected);
   const L = RINGS.map(() => Array(48).fill(null));
-  const cd = link ? countdown(now) : null, d = new Date(now);
+  const cd = link ? countdown(now) : null, d = new Date(now), sw = link ? swNewest() : null;
   if (cd) {  // the clock's own timer face (photo, 2026-11-05): the time left as wedges from the hands to the end time
     const sec = d.getSeconds() + d.getMilliseconds() / 1000, min = d.getMinutes() + sec / 60;
     wedge(L[1], min, Math.floor(cd.left / 60), TIMER_MIN_COLOR);  // whole minutes left, from the minute hand, 60 minutes a turn
     wedge(L[0], sec, cd.left % 60, TIMER_COLOR);  // the seconds over whole minutes, from the current second, 60 a turn
+  } else if (sw && !(S.screens && S.screens.status && !S.screens.status.on)) {  // a running stopwatch: only its lights
+    const swc = led(SW_COLOR);  // behind the minute hand and a pip an hour (stopwatch.arc), as statusring.picture() draws it
+    swArc(now / 1000).forEach(([k, first, lights]) => { for (let j = 0; j < lights; j++) L[k][(first + j) % 48] = [swc, 1]; });
   } else if (link && !(S.screens && S.screens.status && !S.screens.status.on)) {  // as statusring.picture() draws it
     S.unread.slice(0, ITEM_MAX).forEach((it, k) => {
       const c = led(it.color || "Lime");
       if (c) for (let j = 0; j < ITEM_PX; j++) L[0][k * (ITEM_PX + ITEM_GAP) + j] = [c, 1, k === 0];  // the oldest pulses
     });
-    const swc = led(SW_COLOR);  // a running stopwatch: lights behind the minute hand, a pip an hour (stopwatch.arc)
-    swArc(now / 1000).forEach(([k, first, lights]) => { for (let j = 0; j < lights; j++) L[k][(first + j) % 48] = [swc, 1]; });
     const f = S.status.focus;
     if (f) {
       const share = Math.min(1, Math.max(0, (now / 1000 - f.since) / Math.max(60, f.break_s)));
@@ -895,7 +905,8 @@ function drawFace(now = Date.now()) {
   const s = S.settings;
   hourDots.forEach(e => e.style.display = s && s.night_mode ? "none" : "");  // night mode hides them, as on the clock
   const left = cd && Math.ceil(cd.left);
-  faceMatrix(textCols(cd ? `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}` : `${DAY[d.getDay()]} ${d.getDate()}`));
+  faceMatrix(textCols(cd ? `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`
+    : sw ? swWords(now / 1000 - sw.start) : `${DAY[d.getDay()]} ${d.getDate()}`));  // the stopwatch's text screen
   const m = d.getMinutes() + d.getSeconds() / 60, ha = `rotate(${((d.getHours() % 12 + m / 60) * 30).toFixed(2)})`, ma = `rotate(${(m * 6).toFixed(2)})`;
   ["hh", "hhS"].forEach(id => $(id).setAttribute("transform", ha));
   ["mh", "mhS"].forEach(id => $(id).setAttribute("transform", ma));

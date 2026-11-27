@@ -28,6 +28,7 @@ import time
 import aiohttp
 
 import statusring
+import stopwatch
 from glance import pb
 
 SLOT = 6
@@ -136,7 +137,8 @@ async def watch(clock, cfg):
             was_on = is_on
             if not clock.connected or statusring.busy(clock, now):
                 continue
-            if not (is_on and (in_window(now, every_s, show_s) or now < extra_until)):
+            held = stopwatch.holding(clock)  # only the stopwatch shows while one runs (a hold isn't a switch-on after)
+            if not (is_on and not held and (in_window(now, every_s, show_s) or now < extra_until)):
                 if on_clock is not False:
                     try:
                         await clock.write(bytes([statusring.SCENES_DELETE, 0, 0, SLOT]))
