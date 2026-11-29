@@ -1064,11 +1064,13 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             return await checks.done(key=item["checkin"], taken=action == "took")
         if action == "stop":
             return await stopwatch.command(list(clocks.values()), clock, "stop", item_id=item["id"])
-        if action == "clear":  # Dismiss, Done, Picked up: the panel's Clear
+        if action in ("clear", "cancel"):  # Dismiss, Done, Picked up; a timer's or hard stop's Cancel: the panel's Clear
+            if action == "cancel" and item.get("kind") not in ("timer", "stages", "stop"):  # a pickup's would cancel it in the shop app
+                raise ValueError(f"no Cancel for a {item.get('kind') or item.get('source')}")
             clock.unread.clear(item["id"])
             clock.wake()
             await clock.refresh_ring()
-            return f"Off the clock: {desktop.plain(unread.shown(item))}."
+            return f"{'Cancelled' if action == 'cancel' else 'Off the clock'}: {desktop.plain(unread.shown(item))}."
         raise ValueError(f"no button {action!r}")
 
     if desk is not None:

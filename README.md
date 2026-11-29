@@ -104,7 +104,7 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
 - **Several clocks** by name, each with its own sources, unread list and settings.
 - **Web control panel** at `http://localhost:8740/`, optionally reachable from your phone with a password.
 - **Desktop pop-ups** with buttons for what comes to the clocks (`desktop.py`): a pickup's Picked up, a
-  drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Done, a running stopwatch's Stop,
+  drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Cancel and then Done, a running stopwatch's Stop,
   Dismiss for mail and calendar events, Snooze for nudges. A button does what the panel's does; a pop-up
   closes by itself when its item leaves the clock. Any notification server that has buttons (here xfce4-notifyd).
 - Keeps the clock's time set (it asks the connected computer for the time; the bridge answers).

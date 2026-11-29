@@ -145,11 +145,12 @@ class Words(unittest.TestCase):
         self.assertEqual(desktop.describe(c, T0), ("TAKE YOUR MEDS", "Now (3:20)", [("took", "Took it"), ("skip", "Skip")]))
         self.assertEqual(desktop.describe({**c, "say": ""}, T0)[0], "MEDS")
         s = {"kind": "stop", "name": "", "due": T0}
-        self.assertEqual(desktop.describe(s, T0 - 900), ("Hard stop", "At 3:20, in 15 min", [("clear", "Done")]))
+        self.assertEqual(desktop.describe(s, T0 - 900), ("Hard stop", "At 3:20, in 15 min", [("cancel", "Cancel")]))
+        self.assertEqual(desktop.describe({**s, "done": True}, T0)[2], [("clear", "Done")])
 
     def test_timers(self):
         t = {"kind": "timer", "name": "TEA", "due": T0}
-        self.assertEqual(desktop.describe(t, T0 - 600), ("Timer: TEA", "Rings at 3:20, in 10 min", []))
+        self.assertEqual(desktop.describe(t, T0 - 600), ("Timer: TEA", "Rings at 3:20, in 10 min", [("cancel", "Cancel")]))
         t["done"] = True
         self.assertEqual(desktop.describe(t, T0 + 180), ("Timer: TEA", "Rang at 3:20, 3 min ago", [("clear", "Done")]))
         staged = desktop.describe({"kind": "stages", "name": "CAPS", "due": T0, "done": True}, T0)
@@ -454,6 +455,18 @@ class Act(unittest.TestCase):
             self.assertEqual(await act(clock, None, "clear"), "That's already off the clock.")
             with self.assertRaises(ValueError):
                 await act(clock, mail(clock), "explode")
+        self.run_act(steps)
+
+    def test_cancel(self):
+        async def steps(clock, act, checks):
+            t = due_item(clock, "timer", "TEA", time.time() + 600)
+            t["text"] = "TIMER TEA 3:20"
+            self.assertEqual(await act(clock, t, "cancel"), "Cancelled: TIMER TEA 3:20.")
+            self.assertEqual((clock.unread.items, clock.rings), ([], 1))  # off the ring too
+            p = due_item(clock, "pickup", "Bob", time.time() + 600)
+            with self.assertRaises(ValueError):  # a pickup's clear before its time would cancel it in the shop app
+                await act(clock, p, "cancel")
+            self.assertEqual(clock.unread.items, [p])
         self.run_act(steps)
 
     def test_arrived(self):

@@ -9,14 +9,14 @@ pop-up. Its buttons do what the panel's do (glanced.make_app's act):
     pickup               Picked up, once it's due (cleared before its time, it's cancelled in the shop app)
     drop-off             Arrived
     check-in (meds)      Took it, Skip
-    timer, staged timer  Done, once it rang
-    hard stop            Done
+    timer, staged timer  Cancel, then Done once it rang
+    hard stop            Cancel, then Done once it's due
     calendar event       Dismiss (its next warning still comes)
     mail, follow-up      Dismiss
     stopwatch            Stop, while it runs
     nudge                Snooze 1 h, Off today
 
-Dismiss, Done and Picked up take the item off the clock's unread list, as the panel's Clear does, so the replay
+Dismiss, Done, Picked up and Cancel take the item off the clock's unread list, as the panel's Clear does, so the replay
 and its place on the status ring stop. The pop-up's own close (its x, or a click on it) only closes it on the
 laptop. A button's answer (what the panel would say) shows for a few seconds after. A pop-up closes by itself
 when its item leaves the clock some other way (voice, the panel, a timer clearing itself, a check-in done on
@@ -137,9 +137,11 @@ def describe(item, now):
         return item.get("say") or name or "Check-in", when(item["due"], now), [("took", "Took it"), ("skip", "Skip")]
     if kind in ("timer", "stages"):
         title = ("Timer" if kind == "timer" else "Staged timer") + called
-        return title, when(item["due"], now, "Rings at", "Rang at"), [("clear", "Done")] if rang else []
+        return title, when(item["due"], now, "Rings at", "Rang at"), [("clear", "Done")] if rang else [("cancel", "Cancel")]
+    # before they're due, timers and stops get Cancel (Greg, 2026-11-29: "Yes, add Cancel"): they're on the clock
+    # only, so a clear is just a cancel, where a pickup's would cancel it in the shop app
     if kind == "stop":
-        return f"Hard stop{called}", when(item["due"], now), [("clear", "Done")]
+        return f"Hard stop{called}", when(item["due"], now), [("clear", "Done")] if rang else [("cancel", "Cancel")]
     if kind == stopwatch.KIND:
         if not stopwatch.running(item):
             return None
