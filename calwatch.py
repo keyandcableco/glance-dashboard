@@ -20,6 +20,8 @@ import aiohttp
 import icalendar
 import recurring_ical_events
 
+import desktop
+
 HERE = Path(__file__).parent
 FETCH_MINUTES = 5
 MAX_BYTES = 20_000_000  # a calendar's .ics; Google's run to a few MB with years of history
@@ -178,12 +180,13 @@ async def watch(clock):
                 if not any(i.get("cal") == event for i in clock.unread.items):
                     label = datetime.datetime.fromtimestamp(start).strftime("%I:%M").lstrip("0")
                     item = clock.unread.add({"text": f"{{clock}} {title} {label}"[:120], **LOOK}, "calendar")
-                    item.update(cal=event, expires=start + EXPIRE_MINUTES * 60)
+                    item.update(cal=event, expires=start + EXPIRE_MINUTES * 60, title=title)  # the laptop pop-up's title
                     clock.unread._save()
                 if stage > 0:  # the ring counts down to the start from the first warning
                     owner = next(i["id"] for i in clock.unread.items if i.get("cal") == event)
                     await clock.countdown(start, owner, title)
                 text = stage_text(stage, start, title)
+                desktop.show(clock, next((i for i in clock.unread.items if i.get("cal") == event), None), urgent=stage == 0)
                 try:
                     await clock.notify(text=text, **LOOK, **ALERT, flash=stage == 0, waits=True)  # the start gets through a stopwatch
                     log.info("calendar alert: %s", text)

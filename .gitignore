@@ -15,6 +15,7 @@ notes.json
 checkins.json
 pickups-sync.json
 losttime.json
+desktop.json
 *.tmp
 
 # Local

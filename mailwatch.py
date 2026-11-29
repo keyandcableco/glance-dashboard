@@ -11,6 +11,8 @@ import logging
 import os
 import re
 
+import desktop
+
 POLL_SECONDS = 20
 
 log = logging.getLogger("glanced.mail")
@@ -74,3 +76,4 @@ async def watch(clock, cfg):
                 log.info("mail alert: %s", alert["text"])
             except Exception as e:
                 log.warning("mail alert failed (%s): %s", e, alert["text"])
+            desktop.show_kept(clock, "mail", alert["text"])  # on the laptop too, even with the clock away

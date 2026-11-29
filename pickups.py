@@ -17,6 +17,7 @@ import math
 import re
 import time
 
+import desktop
 from glance import clock_text, encode_text, pb
 
 KINDS = {
@@ -143,6 +144,8 @@ async def add(clock, name, when, kind="pickup", due=None, waits=False):
     schedule(item, due)
     clock.unread._save()
     log.info("%s added: %s", kind, item["text"])
+    if waits:  # from the shop app: news on the laptop too, where one just said or typed isn't
+        desktop.show(clock, item)
     await start_ring(clock, item)
     try:
         await clock.notify(text=item["text"], **spec["look"], **alert_of(kind), waits=waits)
@@ -343,6 +346,7 @@ async def watch(clock):
             if not owed:
                 continue
             stage, sound = owed
+            desktop.show(clock, item, urgent=stage == "NOW")  # on the laptop too, even while a stopwatch holds the clock
             name = item.get("name", "")
             words = (spec["label"], stage, name) if spec["label"] else (item.get("say") or name, stage)  # "MEDS NOW"
             try:  # while a stopwatch runs only the flashed NOW gets through; a warning is skipped, not put off

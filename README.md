@@ -103,6 +103,10 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
 - **Notes to self** ("note: order more 2.2k resistors") kept as a checklist.
 - **Several clocks** by name, each with its own sources, unread list and settings.
 - **Web control panel** at `http://localhost:8740/`, optionally reachable from your phone with a password.
+- **Desktop pop-ups** with buttons for what comes to the clocks (`desktop.py`): a pickup's Picked up, a
+  drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Done, a running stopwatch's Stop,
+  Dismiss for mail and calendar events, Snooze for nudges. A button does what the panel's does; a pop-up
+  closes by itself when its item leaves the clock. Any notification server that has buttons (here xfce4-notifyd).
 - Keeps the clock's time set (it asks the connected computer for the time; the bridge answers).
 
 ## Requirements
@@ -263,7 +267,7 @@ The full reference, with every command, error code and setting found so far, is 
 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
 `textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `stopwatch.py` · `unread.py` · `nudges.py` ·
-`notes.py` · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
+`notes.py` · `desktop.py` desktop pop-ups · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
 `set_setting.py` · `contrib/` · `PROTOCOL.md` the protocol reference
 
 ## License

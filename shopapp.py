@@ -14,6 +14,8 @@ import logging
 
 import aiohttp
 
+import desktop
+
 NAG_HOURS = (10, 15)
 SOURCE = "followup"
 LOOK = {"color": "OrangeRed", "anim": "Wave", "sound": "Bells", "priority": "high"}
@@ -88,3 +90,4 @@ async def watch_followups(clock, cfg):
                 log.info("%s: follow-up nag: %s", clock.name, text)
             except Exception as e:
                 log.warning("%s: follow-up nag failed: %s", clock.name, e)
+            desktop.show_kept(clock, SOURCE, text)

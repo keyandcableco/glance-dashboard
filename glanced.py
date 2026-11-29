@@ -33,6 +33,7 @@ import shopapp
 import statusring
 import clockvoice
 import config
+import desktop
 import losttime
 import mailwatch
 import notes
@@ -464,7 +465,8 @@ async def read_body(request):
     return body
 
 
-def make_app(clocks, shop_url=None, checks=None):
+def make_app(clocks, shop_url=None, checks=None, desk=None):
+    """The HTTP API and panel. desk (desktop.Desk): its pop-ups' buttons are answered here (act)."""
     default = next(iter(clocks.values()))
 
     def pick(request, body=None):
@@ -947,9 +949,7 @@ def make_app(clocks, shop_url=None, checks=None):
         changes = {k: v for k, v in body.items() if k != "clock"}
         try:
             if "snooze_minutes" in changes:  # the panel's snooze buttons; 0 = unsnooze, -1 = rest of today
-                minutes = int(changes.pop("snooze_minutes"))
-                end_of_day = datetime.datetime.now().replace(hour=23, minute=59, second=59).timestamp()
-                changes["snooze_until"] = 0 if minutes == 0 else end_of_day if minutes < 0 else time.time() + minutes * 60
+                changes["snooze_until"] = nudges.snooze_until(int(changes.pop("snooze_minutes")))
             values = clock.nudges.update(changes)
         except (ValueError, TypeError) as e:
             return web.json_response({"error": str(e)}, status=400)
@@ -1047,6 +1047,33 @@ def make_app(clocks, shop_url=None, checks=None):
             return web.json_response({"error": str(e)}, status=400)
         return web.json_response(clock.message.json(ringwords.soon(clock, time.time())))
 
+    async def act(clock, item, action):
+        """A laptop pop-up's button (desktop.py): what the panel's button does. item: the unread item the pop-up is
+        about, None once it's gone (and for a nudge's). Returns the answer, as the panel would show it."""
+        if action in ("snooze", "today"):
+            clock.nudges.update({"snooze_until": nudges.snooze_until(60 if action == "snooze" else -1)})
+            log.info("%s: nudges snoozed from a pop-up (%s)", clock.name, action)
+            return "Nudges snoozed for an hour." if action == "snooze" else "Nudges are off for the rest of today."
+        if item is None:
+            return "That's already off the clock."
+        if action == "arrived":
+            return await dropoff_in(clock_name=clock.name, item_id=item["id"])
+        if action in ("took", "skip"):
+            if not (checks and item.get("checkin")):
+                return "There's no check-in like that."
+            return await checks.done(key=item["checkin"], taken=action == "took")
+        if action == "stop":
+            return await stopwatch.command(list(clocks.values()), clock, "stop", item_id=item["id"])
+        if action == "clear":  # Dismiss, Done, Picked up: the panel's Clear
+            clock.unread.clear(item["id"])
+            clock.wake()
+            await clock.refresh_ring()
+            return f"Off the clock: {desktop.plain(unread.shown(item))}."
+        raise ValueError(f"no button {action!r}")
+
+    if desk is not None:
+        desk.act = act
+
     async def options(request):
         from glance import ICONS
         return web.json_response({"colors": list(pb.Color.keys()), "animations": list(pb.Animation.keys()),
@@ -1114,7 +1141,10 @@ async def main():
     tasks.append(asyncio.create_task(supervised("check-ins", lambda: checkins.watch(checks))))
     if cfg.get("shop_app", {}).get("url"):  # pickups both ways with the shop app, across all clocks
         tasks.append(asyncio.create_task(supervised("pickup sync", lambda: pickupsync.watch(clocks, cfg["shop_app"]["url"]))))
-    runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks))
+    if cfg.get("desktop", {}).get("popups", True):  # what comes to the clocks pops up on this desktop too, with buttons
+        desktop.desk = desktop.Desk(clocks)
+        tasks.append(asyncio.create_task(supervised("desktop", desktop.desk.run)))
+    runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk))
     await runner.setup()
     port = cfg.get("port", 8740)
     await web.TCPSite(runner, "0.0.0.0", port).start()

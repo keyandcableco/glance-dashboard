@@ -15,6 +15,8 @@ import logging
 import re
 import time
 
+import desktop
+
 APPS = ("chrome", "chromium", "messages")
 ALERT = {"color": "MediumVioletRed", "anim": "Wave", "sound": "Flowers", "priority": "critical"}
 REPEAT_GAP = 20  # seconds; Chrome can post the same text twice
@@ -84,6 +86,8 @@ async def follow(clock, names, readline):
             clearing.pop(name, None)
 
     def read(notification_id):
+        if desktop.ours(notification_id):  # the bridge's own pop-up (desktop.py), never a text, whatever was kept
+            return
         name = ids.pop(notification_id, None)
         if name and name not in clearing:
             clearing[name] = asyncio.create_task(clear_later(name))

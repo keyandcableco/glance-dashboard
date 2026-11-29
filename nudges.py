@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+import desktop
+
 WRAP_MINUTES = 30
 # optional: a file whose modification time is the last moment someone spoke (a dictation listener can touch it)
 VOICE = os.environ.get("GLANCE_VOICE_FILE", os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "handy-wake.voice"))
@@ -167,7 +169,19 @@ async def watch(clock):
                     await say(clock, text, sound)
 
 
+def snooze_until(minutes, now=None):
+    """When a snooze of this many minutes from now ends (the panel's buttons, a pop-up's): 0 ends one, and
+    -1 is the rest of today."""
+    now = now or datetime.datetime.now()
+    if minutes == 0:
+        return 0
+    if minutes < 0:
+        return now.replace(hour=23, minute=59, second=59).timestamp()
+    return now.timestamp() + minutes * 60
+
+
 async def say(clock, text, sound):
+    desktop.nudge(clock, text)  # with its snooze buttons, on the laptop too
     try:
         await clock.notify(text=text[:120], sound=sound, **LOOK, waits=True)  # skipped while a stopwatch runs
         log.info("%s: nudge: %s", clock.name, text)

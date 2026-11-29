@@ -40,6 +40,7 @@ import re
 import struct
 import time
 
+import desktop
 from glance import clock_text, pb
 
 KIND = SOURCE = "stopwatch"
@@ -196,6 +197,8 @@ async def start(clock, name="", now=None):
     if shown and not fixed and not item.get("stopped") and any(i is item for i in clock.unread.items):
         item["start"] = time.time()
         clock.unread._save()
+    if any(i is item for i in clock.unread.items):  # its Stop button on the laptop, while it runs
+        desktop.show(clock, item)
     return item
 
 

@@ -9,6 +9,11 @@ port = 8740
 # url = "http://192.168.1.50:8001"
 # followup_hours = [10, 15]   # when to nag about follow-ups that are due
 
+# Pop-ups on this computer's desktop for what comes to the clocks, with buttons (Dismiss, Arrived, Took it,
+# Done, Stop, Snooze), on by default; nothing pops up without a desktop session (see desktop.py).
+# [desktop]
+# popups = false
+
 [clocks.office]
 address = "AA:BB:CC:DD:EE:FF"   # bluetoothctl devices, after pairing (see README)
 # status_ring = false           # start with the status ring screen off (the panel's Screens switch it)
