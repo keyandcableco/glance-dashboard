@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-import stopwatch
+import marker
 
 HERE = Path(__file__).parent
 REPLAY_MINUTES = float(os.environ.get("GLANCE_REPLAY_MINUTES", "5"))
@@ -50,10 +50,10 @@ class Unread:
 
     def clear(self, item_id=None):
         """Clear one item, or everything but the daily check-ins, which wait to be confirmed (checkins.py),
-        and the running stopwatches, whose time a clear-all mustn't lose (stopwatch.py)."""
+        and the started markers, which wait to be done (marker.py)."""
         before = len(self.items)
         self.items = [i for i in self.items if i["id"] != item_id] if item_id else \
-            [i for i in self.items if i.get("kind") == "checkin" or stopwatch.running(i)]
+            [i for i in self.items if i.get("kind") == "checkin" or marker.running(i)]
         self._save()
         return before - len(self.items)
 
@@ -68,8 +68,6 @@ async def replay(clock):
     while True:
         await asyncio.sleep(REPLAY_MINUTES * 60)
         for item in list(clock.unread.items):
-            if stopwatch.holding(clock):  # only the stopwatch shows while one runs: the replay waits for its stop
-                break
             if item not in clock.unread.items:  # cleared mid-pass
                 continue
             try:

@@ -28,16 +28,21 @@ import calwatch  # noqa: E402
 import checkins  # noqa: E402
 import desktop  # noqa: E402
 import glanced  # noqa: E402
+import marker  # noqa: E402
 import nudges  # noqa: E402
 import pickups  # noqa: E402
 import shopapp  # noqa: E402
-import stopwatch  # noqa: E402
 import textwatch  # noqa: E402
 import unread  # noqa: E402
 
 T0 = datetime.datetime(2026, 11, 29, 15, 20, 0).timestamp()
 OWNER = ":1.41"  # the notification server's unique bus name
 RUN = f"this-boot|{OWNER}|123"  # its run: boot, bus name, pid (Desk.identify)
+
+
+def own_log(folder):
+    """A time log of the test's own in folder, never the bridge's (marker.py)."""
+    return mock.patch.object(marker, "book", marker.TimeLog(Path(folder) / "timelog.json"))
 
 
 class StandInClock:
@@ -56,7 +61,7 @@ class StandInClock:
         self.sent.append(kw.get("text"))
         return True
 
-    async def alert(self, source, keep=False, flash=False, waits=False, **kw):
+    async def alert(self, source, keep=False, flash=False, **kw):
         if keep:
             self.unread.add({k: v for k, v in kw.items() if k != "strict"}, source, merge=True)
         self.sent.append(kw.get("text"))
@@ -156,10 +161,11 @@ class Words(unittest.TestCase):
         staged = desktop.describe({"kind": "stages", "name": "CAPS", "due": T0, "done": True}, T0)
         self.assertEqual((staged[0], staged[2]), ("Staged timer: CAPS", [("clear", "Done")]))
 
-    def test_stopwatch(self):
-        w = {"kind": "stopwatch", "name": "GLUE", "start": T0}
-        self.assertEqual(desktop.describe(w, T0 + 60), ("Stopwatch: GLUE", "Running since 3:20", [("stop", "Stop")]))
-        self.assertIsNone(desktop.describe({**w, "stopped": T0 + 90}, T0 + 100))
+    def test_marker(self):
+        w = {"kind": "marker", "name": "JUNO BURN-IN", "start": T0}
+        self.assertEqual(desktop.describe(w, T0 + 60), ("Started: JUNO BURN-IN", "Since 3:20", [("done", "Done")]))
+        self.assertEqual(desktop.describe({**w, "name": ""}, T0 + 60)[0], "Started")
+        self.assertIsNone(desktop.describe({**w, "start": None}, T0 + 100))  # a damaged one
 
     def test_calendar(self):
         e = {"source": "calendar", "text": "{clock} Dentist 3:20", "cal": f"abc|{int(T0)}", "title": "Dentist"}
@@ -249,8 +255,8 @@ class PopUps(unittest.TestCase):
             clock = clocks["shop"]
             m = mail(clock)
             p = due_item(clock, "pickup", "Bob", time.time() + 600)
-            w = clock.unread.add({"text": "GLUE"}, "stopwatch")
-            w.update(kind="stopwatch", name="GLUE", start=time.time())
+            w = clock.unread.add({"text": "GLUE"}, "marker")
+            w.update(kind="marker", name="GLUE", start=time.time(), lane=0)
             for item in (m, p, w):
                 desk.show(clock, item)
             await settle(desk)
@@ -259,7 +265,7 @@ class PopUps(unittest.TestCase):
             self.assertEqual(desk.bus.sent("CloseNotification"), [])  # nothing changed
             clock.unread.clear(m["id"])  # cleared by voice or on the panel
             p["due"] += 600  # "push Bob back ten minutes": its next warning pops up again
-            w["stopped"] = time.time()
+            clock.unread.clear(w["id"])  # the marker said done
             await desk.sync()
             self.assertEqual(sorted(b[0] for b in desk.bus.sent("CloseNotification")), ids)
             self.assertEqual(desk.shown, {})
@@ -438,7 +444,7 @@ class Act(unittest.TestCase):
     """The bridge's answers to the buttons (glanced.make_app's act): what the panel's buttons do."""
     def run_act(self, steps):
         async def run():
-            with tempfile.TemporaryDirectory() as folder:
+            with tempfile.TemporaryDirectory() as folder, own_log(folder):
                 clock = StandInClock(folder)
                 desk = types.SimpleNamespace(act=None)
                 checks = checkins.Checkins([{"name": "MEDS", "times": ["12:00"]}], {"shop": clock},
@@ -488,12 +494,15 @@ class Act(unittest.TestCase):
                 self.assertEqual(checks.log[-1]["taken"], action == "took")
         self.run_act(steps)
 
-    def test_stop(self):
+    def test_done(self):
         async def steps(clock, act, checks):
-            w = await stopwatch.start(clock, "glue", now=time.time() - 65)
-            said = await act(clock, w, "stop")
-            self.assertTrue(said.startswith("Stopped the glue stopwatch at 1 minute"), said)
-            self.assertTrue(w.get("stopped"))
+            w = await marker.start(clock, "GLUE", now=time.time() - 65)
+            said = await act(clock, w, "done")
+            self.assertTrue(said.startswith("The glue is done: 1 minute"), said)
+            self.assertEqual(clock.unread.items, [])
+            self.assertEqual(marker.logbook().entries[0]["end"], "done")
+            old = await marker.start(clock, "STOPWATCH", now=time.time() - 30)  # a stopwatch's pop-up from before: Stop
+            self.assertTrue((await act(clock, old, "stop")).startswith("The stopwatch is done: "))
         self.run_act(steps)
 
     def test_snooze(self):
@@ -534,7 +543,7 @@ class Sources(unittest.TestCase):
             said["fired"] = []  # as if set an hour ago: its 10-minute warning is still to come
             timer = await pickups.add(clock, "TEA", None, "timer", due=time.time() + 1)
             self.assertEqual(recorder.shown, [])
-            shop = await pickups.add(clock, "Ann", None, "dropoff", due=time.time() + 3600, waits=True)  # the shop app's
+            shop = await pickups.add(clock, "Ann", None, "dropoff", due=time.time() + 3600, news=True)  # the shop app's
             self.assertEqual(recorder.shown, [(shop["id"], "dropoff", False)])
             with mock.patch.object(pickups, "pause", lambda clock, now: 0.2):
                 task = asyncio.create_task(pickups.watch(clock))
@@ -546,12 +555,13 @@ class Sources(unittest.TestCase):
             self.assertIn((timer["id"], "timer", True), recorder.shown)  # rang
         self.run_sources(steps)
 
-    def test_stopwatch_start(self):
+    def test_marker_start(self):
         async def steps(clock, recorder, folder):
-            said = await stopwatch.command([clock], clock, "start", "glue", now=T0)
-            self.assertEqual(said, "Started the glue stopwatch.")
-            self.assertEqual(recorder.shown, [(clock.unread.items[0]["id"], "stopwatch", False)])
-            await stopwatch.command([clock], clock, "check", now=T0 + 60)  # an answer: no pop-up
+            with own_log(folder):
+                said = await marker.command([clock], clock, "start", "glue", now=T0)
+                self.assertEqual(said, "Started the glue.")
+                self.assertEqual(recorder.shown, [(clock.unread.items[0]["id"], "marker", False)])
+                await marker.command([clock], clock, "check", now=T0 + 60)  # an answer: no pop-up
             self.assertEqual(len(recorder.shown), 1)
         self.run_sources(steps)
 

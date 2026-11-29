@@ -9,7 +9,9 @@
     clock, clear                                 clockvoice.py --dry-run "clock, timer 30 minutes"
     clock, family, timer 10 minutes              (a clock's name first sends it to that clock)
     clock, focus 50                              (staged: WORK 50 / BREAK 10, three rounds, ending on WORK)
-    clock, stopwatch for the glue                clock, how long's the stopwatch?   clock, stop the stopwatch
+    clock, started the burn-in on the Juno       clock, how long since I started the Juno burn-in?
+    clock, the Juno burn-in is done              clock, what did I start today?   (markers: marker.py)
+    clock, start a stopwatch                     clock, stop the stopwatch        (a marker named STOPWATCH)
 
 Stdlib only (runs under the system python). The bridge's /voice does the work: these
 patterns first (instant), Claude Haiku for looser phrasing. The reply is printed and spoken with $GLANCE_SAY (default ~/.local/bin/say-aloud) if it exists.
@@ -182,8 +184,10 @@ def parse(text, names=()):
     return parsed
 
 
-# A stopwatch counts up: start one, ask how long it has run, stop it, cancel it. Matched before EDIT, which
-# would hand "stop the stopwatch" and "cancel the stopwatch" to Haiku. Dictation sometimes hears "stop watch".
+# Started markers (marker.py): something started, marked on the clock and logged; the stopwatch's words still
+# start, check, stop and cancel one. Matched before EDIT, which would hand "stop the stopwatch" and "cancel the
+# burn-in" to Haiku. A check, done or cancel that names no marker goes to Haiku after all (glanced's voice:
+# marker.meant), so "the dishes are done" isn't taken for one. Dictation sometimes hears "stop watch".
 SW = r"stop\s*-?\s*watch"
 SW_ART = r"(?:(?:a|an|the|my|this|that|another)\s+)?(?:new\s+)?"
 SW_PRE = r"(?:(?P<pre>[a-z0-9']+(?:\s+[a-z0-9']+)?)\s+)?"  # 'glue' in 'the glue stopwatch'
@@ -202,20 +206,105 @@ SW_COMMANDS = [  # tried in this order: the start pattern alone would take "stop
                          rf"put on|turn on)(?:\s+up)?\s+)?{SW_ART}{SW_PRE}{SW}(?:\s+(?:start|go|on))?{SW_FOR}{SW_END}")),
 ]
 SW_DROP = {"a", "an", "the", "my", "this", "that", "another", "new", "please", "now", "again", "one"}
+# what a marker sentence is never about: those have commands of their own
+MK_NOT = re.compile(r"\b(?:timers?|alarms?|remind(?:ers?)?|pick\s*-?\s*ups?|picking up|picked up|drop\s*-?\s*offs?|"
+                    r"dropp(?:ed|ing) off|focus|stages?|staged|hard stop|clock(?:ed|ing)? (?:in|out)|work|working|shift|"
+                    r"meds|medicine|nudges?|notifications?|notes?)\b")
+MK_AGO = re.compile(r"\s*\b(?:(?:about|around|roughly|like|maybe|almost|nearly)\s+)?(\d+) ?(?:(hours?|hrs?)"
+                    r"(?: (?:and )?(\d+) ?(?:minutes?|mins?))?|minutes?|mins?) ago\b")
+MK_AT = re.compile(r"\s*\b(?:(?:at|around|about|like)\s+)+(\d{1,2}(?::\d{2})?(?: ?[ap]\.? ?m\.?)?)(?: o'?clock)?(?=\s|$)")
+MK_FORMS = (  # (action, pattern; {W} is what it's about), tried in this order
+    ("list", r"(?:what|which)(?: things?)? (?:did|have) (?:i|we) (?:start|started|begin|begun|kick off|kicked off)"
+             r"(?: today| so far(?: today)?)?"),
+    ("list", r"what(?: is| have i got| have we got| do i have| do we have)(?: been)? (?:started|running|going|going on|on)"
+             r"(?: today| right now| now)?"),
+    ("list", r"(?:(?:read|show|tell|give) me |what is (?:in )?)?(?:the |my )?time ?log|(?:read|show|tell|give) me (?:the |my )?log"),
+    ("check", r"how long(?: has it been| is it| it has been| it is)? since (?:i |we )?(?:started|began|start|begin|kicked off) {W}"),
+    ("check", r"how long ago did (?:i |we )?(?:start|begin|kick off) {W}"),
+    ("check", r"when did (?:i |we )?(?:start|begin|kick off) {W}"),
+    ("check", r"how long (?:has|have|is) {W} (?:been )?(?:going|running|on|started|at)(?: for| so far| now)?"),
+    ("check", r"how long is {W}"),
+    ("check", r"(?:check(?: on)?|how far along is|how is|where is) {W}(?: going| doing| at| now)?"),
+    ("cancel", r"(?:please )?(?:cancel|delete|remove|scrap|forget|never ?mind|get rid of|undo) {W}(?: please)?"),
+    ("done", r"(?:mark|log) {W} (?:as )?(?:done|finished|over)"),  # before "{W} done", which would take MARK GLUE
+    ("done", r"{W} (?:is |are |has |have |was |just |has just |is just )?(?:done|finished|over|complete|completed|ended|"
+             r"stopped|through|wrapped up)(?: now| already| just now)?"),
+    ("done", r"(?:i am |we are |i have |we have )?(?:just )?(?:done|finished|through) with {W}"),
+    ("done", r"(?:i |we )?(?:just )?(?:finished|ended|stopped|completed|wrapped up) {W}"),
+    ("done", r"(?:please )?(?:finish|end|stop|complete|wrap up) {W}(?: now)?"),
+    ("start", r"(?:mark|log) {W} (?:as )?(?:started|starting|begun|going)"),
+    ("start", r"(?:i |we )?(?:have |just |have just )?(?:started|began|begun|kicked off|fired up|put on|turned on)(?: up)? {W}"
+              r"(?: now| just now)?"),
+    ("start", r"(?:please )?(?:start|begin|kick off|fire up)(?: up)? {W}(?: now| please)?"),
+    ("start", r"(?:i am |we are )?(?:starting|beginning|kicking off) {W}(?: now)?"),
+    ("start", r"{W} (?:has |have |is |just |has just |is just )?(?:started|begun|began|starting|kicked off|under ?way)"
+              r"(?: now| just now)?"),
+    ("start", r"(?:(?:start|new|set|add|put|make|create)(?: up)? )?(?:a |an |the )?(?:new )?marker(?: (?:for|on|called|named) {W})?"),
+    ("start", r"(?:mark|marker) {W}"),
+)
+MK_COMMANDS = [(action, re.compile(form.replace("{W}", r"(?P<what>[a-z0-9'][a-z0-9' -]*?)"))) for action, form in MK_FORMS]
+MK_DROP = {"a", "an", "the", "my", "our", "this", "that", "another", "new", "please", "now", "again", "just"}
+PRONOUNS = {"it", "that", "this", "them", "those", "these", "everything", "all", "one"}
 
 
-def stopwatch_command(t):
-    """'start a stopwatch', 'stopwatch for the glue', 'how long's the stopwatch', 'stop the glue stopwatch',
-    'cancel the stopwatch' -> ("/stopwatch", {"action", "name"}, None), else None. A length of time ('a
-    stopwatch for 5 minutes') means a timer: left to the timer patterns and Haiku."""
-    if not re.search(rf"\b{SW}", t) or re.search(r"\b\d+ ?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", t):
+def marker_name(what):
+    """'the burn-in on the juno' -> 'JUNO BURN-IN': what started, the thing it's on first."""
+    words = [w for w in what.split() if w not in MK_DROP]
+    for i, w in enumerate(words):
+        if 0 < i < len(words) - 1 and w in ("on", "for", "of"):
+            return tidy(" ".join(words[i + 1:] + words[:i]))
+    return tidy(" ".join(words))
+
+
+def started_when(t):
+    """'... 10 minutes ago' or '... at 9:15' -> ({"ago": 10} or {"at": "9:15"}, the words without it); ({}, t)."""
+    if m := MK_AGO.search(t):
+        ago = int(m[1]) * 60 + int(m[3] or 0) if m[2] else int(m[1])
+        return {"ago": ago}, " ".join((t[:m.start()] + " " + t[m.end():]).split())
+    if m := MK_AT.search(t):
+        return {"at": re.sub(r"[ .]", "", m[1])}, " ".join((t[:m.start()] + " " + t[m.end():]).split())
+    return {}, t
+
+
+def marker_command(t):
+    """'started the burn-in on the juno' (also '... 10 minutes ago', '... at 9:15'), 'how long since i started the
+    juno burn-in', 'the juno burn-in is done', 'cancel the burn-in', 'what did i start today', and the stopwatch's
+    'start a stopwatch', 'how long's the stopwatch', 'stop the stopwatch' -> ("/marker", {"action", "name", and
+    for a start or a finish "ago" (minutes) or "at"}, None), else None. A length of time not said as "ago" ('a
+    stopwatch for 5 minutes') means a timer: left to the timer patterns and Haiku. "Cancel it", "it's done", "how is
+    it going": Haiku's, which knows what "it" is. "Say ..." and "show ..." put words on the clock (parse_command),
+    but for "show me the time log" and the stopwatch's "show me the stopwatch"."""
+    if MK_NOT.search(t):
         return None
-    u = " ".join(re.sub(r"[,;:!?]+", " ", t).split())
-    u = re.sub(r"\b(how long|how|what|where)'s\b", r"\1 is", u)
-    for action, pattern in SW_COMMANDS:
+    shown = re.match(r"(?:show|say|display|put up)\b", t) and not re.search(rf"\b{SW}", t)
+    when, rest = started_when(t)
+    if re.search(r"\b\d+ ?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", rest):
+        return None
+    u = " ".join(re.sub(r"[,;:!?]+", " ", rest).split())
+    u = re.sub(r"\b(how long|how|what|where|it|that|this)'s\b", r"\1 is", u)
+    u = re.sub(r"\b(i)'m\b|\b(we)'re\b", lambda m: f"{m[1]} am" if m[1] else f"{m[2]} are", u)
+    u = re.sub(r"\b(i|we)'ve\b", r"\1 have", u)
+    u = re.sub(r"'s\b(?= (?:done|finished|over|complete|completed|ended|stopped|through|started|begun|starting|going|"
+               r"running|been|on|at|just)\b)", " is", u)  # "the burn-in's done"
+    if re.search(rf"\b{SW}", u):
+        for action, pattern in SW_COMMANDS:
+            if m := pattern.fullmatch(u):
+                said = " ".join(filter(None, (m.groupdict().get("pre"), m.groupdict().get("post"))))
+                action = "done" if action == "stop" else action
+                name = tidy(" ".join(w for w in said.split() if w not in SW_DROP)) or "STOPWATCH"
+                return "/marker", {"action": action, "name": name, **(when if action in ("start", "done") else {})}, None
+        return None  # "stop watching the glue"
+    for action, pattern in MK_COMMANDS:
+        if shown and action != "list":  # "say the glue is done", "show back in 5": words for the clock
+            return None
         if m := pattern.fullmatch(u):
-            said = " ".join(filter(None, (m.groupdict().get("pre"), m.groupdict().get("post"))))
-            return "/stopwatch", {"action": action, "name": tidy(" ".join(w for w in said.split() if w not in SW_DROP))}, None
+            what = m.groupdict().get("what") or ""
+            words = [w for w in what.split() if w not in MK_DROP]
+            pronoun = bool(what) and all(w in PRONOUNS for w in words)  # "that" and "it" alike
+            if pronoun and action in ("check", "done", "cancel"):
+                return None
+            name = "" if pronoun else marker_name(what)
+            return "/marker", {"action": action, "name": name, **(when if action in ("start", "done") else {})}, None
     return None
 
 
@@ -228,8 +317,8 @@ EDIT = re.compile(r"^(?:please\s+)?(?:cancel|stop the|kill|delete|remove|never ?
 
 def parse_command(t):
     note = re.match(r"(?:note|make a note|take a note|jot down|note to self)\b", t)
-    if not note and (sw := stopwatch_command(t)):
-        return sw
+    if not note and (mk := marker_command(t)):
+        return mk
     if not note and EDIT.match(t):
         return None
     if m := re.fullmatch(r"(?:start (?:a )?)?focus(?: (?:for|session))?(?: (\d+)(?: minutes?)?)?"

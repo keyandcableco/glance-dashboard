@@ -85,13 +85,19 @@ def tools(clock_names, checkin_names=()):
               "add_minutes": {"type": "integer", "description": "Minutes to add (snooze/extend), or 0"},
               "move_to": {"type": "string", "enum": [*clock_names, ""], "description": "Clock to move it to, or empty"}}),
         tool("cancel", "Cancel or stop a timer, reminder, pickup, drop-off or hard stop that's set or going off "
-             "(a drop-off that's come in is confirm_dropoff, not cancel; a stopwatch is the stopwatch tool).",
+             "(a drop-off that's come in is confirm_dropoff, not cancel; something started is the marker tool).",
              {"what": {"type": "string", "description": "Words from its text as listed under Set now; empty for the one going off or the newest"}}),
-        tool("stopwatch", "A stopwatch that counts up from now, for timing how long something takes: start one, "
-             "say how long one has run ('how long has it been?'), stop one (the clock shows its time), or cancel "
-             "one. Not for a set length of time: that's set_timer.",
-             {"action": {"type": "string", "enum": ["start", "check", "stop", "cancel"]},
-              "label": {"type": "string", "description": "What it's for, in capitals (e.g. GLUE), or empty"}}),
+        tool("marker", "Something the speaker has started (a test, a burn-in, a glue-up; 'start a stopwatch'), marked "
+             "on the clock and kept in a time log: start (now, or minutes_ago when they say how long ago or at what "
+             "time it started), check (how long since it started, or how long a finished one ran), done (it's "
+             "finished or stopped: logged with how long it ran; minutes_ago if it finished earlier), cancel (started "
+             "by mistake: off the clock and the log), list (what was started today). Not for working on an "
+             "instrument (switch_job), nor a set length of time (set_timer).",
+             {"action": {"type": "string", "enum": ["start", "check", "done", "cancel", "list"]},
+              "label": {"type": "string", "description": "What started, short, in capitals, the instrument first "
+                        "(e.g. JUNO BURN-IN), as listed under Set now for one already going; empty if not said"},
+              "minutes_ago": {"type": "number", "description": "For start or done: how many minutes ago it happened "
+                              "('ten minutes ago' = 10, 'at 9:15' from the time now), else 0"}}),
         tool("add_note", "Save a note to self for later, with no time attached (an idea, something to order, "
              "something to remember). Use set_timer instead when a time is given.",
              {"text": {"type": "string", "description": "The note, in the speaker's words, tidied"}}),

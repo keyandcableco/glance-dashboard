@@ -86,7 +86,7 @@ async def watch_followups(clock, cfg):
             text = nag_text(f)
             try:
                 keep = not any(i["text"] == text for i in clock.unread.items)  # once, until resolved or cleared
-                await clock.alert(SOURCE, keep=keep, waits=True, text=text, **LOOK)
+                await clock.alert(SOURCE, keep=keep, text=text, **LOOK)
                 log.info("%s: follow-up nag: %s", clock.name, text)
             except Exception as e:
                 log.warning("%s: follow-up nag failed: %s", clock.name, e)

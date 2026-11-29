@@ -28,7 +28,6 @@ import time
 import aiohttp
 
 import statusring
-import stopwatch
 from glance import pb
 
 SLOT = 6
@@ -127,7 +126,7 @@ async def watch(clock, cfg):
     was_on, extra_until = clock.screens.on("forecast"), 0.0  # switched on on the panel: shown at once, for show_s
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
         while True:
-            await statusring.nap(clock, 30)  # or less: a stopwatch's start or stop wakes it
+            await statusring.nap(clock, 30)  # or less: Clock.wake ends it
             now = time.time()
             if clock.client is not client:  # a new link: the clock may still hold a forecast, or have lost ours
                 client, on_clock = clock.client, None
@@ -137,8 +136,7 @@ async def watch(clock, cfg):
             was_on = is_on
             if not clock.connected or statusring.busy(clock, now):
                 continue
-            held = stopwatch.holding(clock)  # only the stopwatch shows while one runs (a hold isn't a switch-on after)
-            if not (is_on and not held and (in_window(now, every_s, show_s) or now < extra_until)):
+            if not (is_on and (in_window(now, every_s, show_s) or now < extra_until)):
                 if on_clock is not False:
                     try:
                         await clock.write(bytes([statusring.SCENES_DELETE, 0, 0, SLOT]))

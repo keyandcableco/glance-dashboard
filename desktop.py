@@ -13,21 +13,20 @@ pop-up. Its buttons do what the panel's do (glanced.make_app's act):
     hard stop            Cancel, then Done once it's due
     calendar event       Dismiss (its next warning still comes)
     mail, follow-up      Dismiss
-    stopwatch            Stop, while it runs
+    started marker       Done (logged, as the panel's Done)
     nudge                Snooze 1 h, Off today
 
 Dismiss, Done, Picked up and Cancel take the item off the clock's unread list, as the panel's Clear does, so the replay
 and its place on the status ring stop. The pop-up's own close (its x, or a click on it) only closes it on the
 laptop. A button's answer (what the panel would say) shows for a few seconds after. A pop-up closes by itself
 when its item leaves the clock some other way (voice, the panel, a timer clearing itself, a check-in done on
-another clock), gets a new time, or (a stopwatch) is stopped; a nudge's after NUDGE_MINUTES.
+another clock) or gets a new time; a nudge's after NUDGE_MINUTES.
 
 Nothing pops up for the replays, for answers to what was just said or done (a timer or pickup just set, NOTED,
 CLEARED, DONE), for texts (the browser's own pop-up is already there, and reading it clears the clock:
-textwatch.py) or for Claude sessions' alerts (the Claude app has its own). Alerts the clock holds back while a
-stopwatch runs still pop up here: that hold is for the clock's face (Greg's pick, 2026-11-29). An item that
-alerts while there's no notification server (a bridge started at boot, before the login) pops up once one
-comes, if it's still on its clock.
+textwatch.py) or for Claude sessions' alerts (the Claude app has its own). A marker started on the clock pops
+up, so its Done is a click away. An item that alerts while there's no notification server (a bridge started at
+boot, before the login) pops up once one comes, if it's still on its clock.
 
 The pop-ups go out as APP, which textwatch.py never takes for a text, and textwatch skips our ids (ours()), so
 none can come back as one. Their ids are kept in desktop.json with the notification server's run (this boot,
@@ -49,8 +48,8 @@ from pathlib import Path
 from dbus_fast import Message, MessageFlag, MessageType, Variant
 from dbus_fast.aio import MessageBus
 
+import marker
 import pickups
-import stopwatch
 import unread
 
 HERE = Path(__file__).parent
@@ -125,7 +124,7 @@ def when(due, now, ahead="At", past="Due at"):
 
 def describe(item, now):
     """(title, body, [(action, button)]) of an unread item's pop-up, or None for one that doesn't pop up here
-    (texts, answers to what was said or done, a stopped stopwatch)."""
+    (texts, answers to what was said or done)."""
     kind, name = item.get("kind"), item.get("name") or ""
     called = f": {name}" if name else ""
     rang = item.get("done")  # its time came (pickups.next_stage)
@@ -142,10 +141,10 @@ def describe(item, now):
     # only, so a clear is just a cancel, where a pickup's would cancel it in the shop app
     if kind == "stop":
         return f"Hard stop{called}", when(item["due"], now), [("clear", "Done")] if rang else [("cancel", "Cancel")]
-    if kind == stopwatch.KIND:
-        if not stopwatch.running(item):
+    if kind == marker.KIND:
+        if not marker.running(item):
             return None
-        return f"Stopwatch{called}", f"Running since {at(item['start'])}", [("stop", "Stop")]
+        return f"Started{called}", f"Since {at(item['start'])}", [("done", "Done")]
     if item.get("cal"):  # calwatch.py: "uid|start"
         start = float(item["cal"].rsplit("|", 1)[1])
         body = f"Starts at {at(start)}, in {span(start - now)}" if now < start else \
@@ -179,7 +178,7 @@ class Desk:
         self.owner = None  # the notification server's unique bus name, once it's known which run it is
         self.server = None  # that run: "boot|bus name|pid" (identify)
         self.changes = 0  # NameOwnerChanged signals seen, so a slow identify can't undo a newer one
-        self.shown = {}  # pop-up key -> {"id", "server", "clock", and "item", "checkin", "due", "stopwatch" or "until"}
+        self.shown = {}  # pop-up key -> {"id", "server", "clock", and "item", "checkin", "due" or "until"}
         self.made = set()  # the ids of our pop-ups in this server run (ours)
         self.missed = {}  # pop-up key -> (clock name, item id): alerted while no server was there
         self.act = None  # (clock, item or None, action) -> the answer to show; set by glanced.make_app
@@ -219,8 +218,7 @@ class Desk:
             described = describe(item, time.time())
             if described is None:
                 return
-            entry = {"clock": clock.name, "item": item["id"], "checkin": item.get("checkin"), "due": item.get("due"),
-                     "stopwatch": item.get("kind") == stopwatch.KIND}
+            entry = {"clock": clock.name, "item": item["id"], "checkin": item.get("checkin"), "due": item.get("due")}
             self.spawn(self.put(key, entry, *described, urgent=urgent))
         except Exception as e:
             log.warning("no pop-up for %r: %s", item.get("text"), e)
@@ -309,12 +307,11 @@ class Desk:
         return next((i for i in clock.unread.items if i["id"] == entry["item"]), None)
 
     def stale(self, entry, now):
-        """Whether a pop-up no longer belongs up: its item is gone, has a new time, or (a stopwatch) has stopped."""
+        """Whether a pop-up no longer belongs up: its item is gone (a marker's once it's done) or has a new time."""
         if entry.get("until"):
             return now >= entry["until"]
         item = self.item_of(entry)
-        return (item is None or item.get("due") != entry.get("due")
-                or bool(entry.get("stopwatch") and not stopwatch.running(item)))
+        return item is None or item.get("due") != entry.get("due")
 
     async def sync(self, now=None):
         now = time.time() if now is None else now

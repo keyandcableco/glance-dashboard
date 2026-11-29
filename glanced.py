@@ -36,6 +36,7 @@ import config
 import desktop
 import losttime
 import mailwatch
+import marker
 import notes
 import nudges
 import pickups
@@ -44,7 +45,6 @@ import ringwords
 import schedulering
 import screens
 import screensaver
-import stopwatch
 import textwatch
 import unread
 from glance import CHAR, NOTIFY, PRIORITIES, build_notice, clock_text, enum_value
@@ -176,12 +176,9 @@ class Clock:
     async def refresh_ring(self):
         """Put the wanted countdown on the ring (a running staged timer first, else the soonest);
         stop it if none is left. Called on every change and every 20 s, so the next one takes over
-        when one ends or is cleared. While a stopwatch runs (only it shows) the others wait for its stop,
-        but for a running staged timer: its stage changes ring on the clock's own timer, and nowhere else."""
+        when one ends or is cleared."""
         now = time.time()
         wanted = [i for i in self.unread.items if i.get("ring_due", 0) > now]
-        if stopwatch.holding(self):
-            wanted = [i for i in wanted if i.get("stages")]
         # a running staged timer first (its stage labels are the point), then the soonest due
         best = min(wanted, key=lambda i: (not i.get("stages"), i["ring_due"]), default=None)
         if best is None:
@@ -313,21 +310,10 @@ class Clock:
             await self.flash()
             await self.write(data, quiet)
 
-    def held(self, flash, waits, text):
-        """Whether an alert marked waits is held back: while a stopwatch runs here only it shows, and of what
-        waits only an alert with the light flash, due now, still comes through (stopwatch.py)."""
-        if waits and not flash and stopwatch.holding(self):
-            log.info("%s: held while the stopwatch runs: %s", self.name, text)
-            return True
-        return False
-
-    async def notify(self, flash=False, waits=False, quiet=None, **fields):
-        """Send a notice (see show); with waits, not while a stopwatch runs (held). quiet: the seconds the screens
-        wait after it (write), and then they're woken (a stopwatch's notices: short, and a start or stop changes what
-        belongs on the clock). True if it was sent."""
+    async def notify(self, flash=False, quiet=None, **fields):
+        """Send a notice (see show). quiet: the seconds the screens wait after it (write), and then they're woken
+        (a marker's notices: short, and a start or finish changes what the status ring draws). True once sent."""
         data = self.notice(**fields)  # bad names fail before anything is sent
-        if self.held(flash, waits, fields.get("text")):
-            return False
         await self.show(data, flash, quiet)
         if quiet is not None:  # half a second after the wait ends, an earlier alert's longer one too
             ends_in = self.last_alert + statusring.QUIET_AFTER_S - time.time()
@@ -392,18 +378,15 @@ class Clock:
             await self.client.write_gatt_char(CHAR, SETTINGS_CMD + s.SerializeToString(), response=True)
         return await self.read_settings()
 
-    async def alert(self, source, keep=False, flash=False, waits=False, **fields):
+    async def alert(self, source, keep=False, flash=False, **fields):
         """Show an alert (with flash, the light flash first); with keep, also add it to the unread list
         (even if the clock is offline). The same text again from the same source counts up the item
-        already there, and shows the count. Bad names fail before anything is stored. With waits, it isn't
-        shown while a stopwatch runs (held), but kept all the same. True if it was shown."""
+        already there, and shows the count. Bad names fail before anything is stored. True once shown."""
         data = self.notice(**fields)
         if keep:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
             if item.get("count", 1) > 1:
                 data = self.notice(**{**fields, "text": unread.shown(item)})
-        if self.held(flash, waits, fields.get("text")):
-            return False
         await self.show(data, flash)
         return True
 
@@ -483,9 +466,8 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             return web.json_response({"error": "text required"}, status=400)
         fields = {k: body[k] for k in ("text", "color", "anim", "sound", "mode", "priority") if k in body}
         source = str(body.get("source", "api"))
-        try:  # held while a stopwatch runs, unless flashed or sent from the panel (typed there: Greg's own)
-            shown = await clock.alert(source, keep=bool(body.get("keep")), flash=bool(body.get("flash")),
-                                      waits=source != "panel", strict=True, **fields)
+        try:
+            await clock.alert(source, keep=bool(body.get("keep")), flash=bool(body.get("flash")), strict=True, **fields)
         except ValueError as e:  # unknown icon, color, animation or sound name
             return web.json_response({"error": str(e)}, status=400)
         except (KeyError, TypeError) as e:
@@ -493,7 +475,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         except Exception as e:
             return web.json_response({"error": str(e)}, status=503)
         log.info("%s: notify: %s", clock.name, fields)
-        return web.json_response({"ok": True, **({} if shown else {"held": "a stopwatch is running"})})
+        return web.json_response({"ok": True})
 
     async def play_sound(request):
         """{"sound": a name from /options}: play it on the clock for a few seconds; NoneSound stops it."""
@@ -525,8 +507,11 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         item = next((i for i in clock.unread.items if i["id"] == body.get("id")), None) if body.get("id") else None
         if item and item.get("checkin") and checks:  # clearing a check-in is confirming it, on every clock
             return web.json_response({"cleared": 1, "say": await checks.done(key=item["checkin"])})
+        if item and marker.running(item):  # clearing a marker is its Done, quietly: logged with its time
+            await marker.finish(clock, item, quiet=True)
+            return web.json_response({"cleared": 1})
         cleared = clock.unread.clear(body.get("id"))
-        clock.wake()  # a running stopwatch cleared: the other screens come back at once
+        clock.wake()  # the screens look again at once
         await clock.refresh_ring()
         return web.json_response({"cleared": cleared})
 
@@ -706,12 +691,13 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             return "/unread/clear", target
         if name == "confirm_checkin":
             return "/checkin", {"what": args.get("what", "")}
-        if name == "stopwatch":
-            return "/stopwatch", {"action": args.get("action", ""), "name": args.get("label", ""), **target}
+        if name == "marker":
+            return "/marker", {"action": args.get("action", ""), "name": args.get("label", ""),
+                               "ago": args.get("minutes_ago") or 0, **target}
         return None
 
     def set_now():
-        """The timers, pickups, stops and stopwatches on every clock, for Haiku: the item's text (what `what`
+        """The timers, pickups, stops and started markers on every clock, for Haiku: the item's text (what `what`
         matches), and when it was set and for how long, so "the hour 37 timer" can be found."""
         lines, now = [], time.time()
         for clock in clocks.values():
@@ -721,9 +707,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
                     minutes = max(0, round((i["due"] - set_time) / 60))
                     lines.append(f"- {i['text']} (on {clock.name}; due {datetime.datetime.fromtimestamp(i['due']):%H:%M}; "
                                  f"set {datetime.datetime.fromtimestamp(set_time):%H:%M} for {minutes // 60} h {minutes % 60} min)")
-                elif i.get("kind") == stopwatch.KIND and isinstance(i.get("start"), (int, float)):
-                    lines.append(f"- {i['text']} (on {clock.name}; a stopwatch, started "
-                                 f"{datetime.datetime.fromtimestamp(i['start']):%H:%M}, {'stopped' if i.get('stopped') else 'running'})")
+                elif marker.running(i):
+                    lines.append(f"- {i['text']} (on {clock.name}; a started marker, started "
+                                 f"{datetime.datetime.fromtimestamp(i['start']):%H:%M}, still going)")
         return "\n".join(lines)
 
     def locate(args):
@@ -743,8 +729,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         """Clear the timer, pickup or stop meant (see locate). Returns the reply."""
         found = locate(args)
         if not found:
-            if re.search(r"stop\s*-?\s*watch", args.get("what") or "", re.I):  # Haiku's cancel tool, for a stopwatch
-                return await stopwatch.command(list(clocks.values()), default, "cancel", args["what"])
+            what = marker.clean_name(args.get("what") or "")  # Haiku's cancel tool, for a marker it names
+            if marker.words_of(what) and marker.find(list(clocks.values()), what):
+                return await marker.command(list(clocks.values()), default, "cancel", what)
             return "There's nothing like that set."
         clock, item = found
         if item.get("checkin") and checks:  # off every clock, logged as skipped
@@ -822,6 +809,8 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         body = await read_body(request)
         text = str(body.get("text", "")).strip()
         parsed, via = (checks and checks.parse(text)) or clockvoice.parse(text, list(clocks)), "pattern"
+        if parsed and parsed[0] == "/marker" and not marker.meant(list(clocks.values()), parsed[1]):
+            parsed = None  # "the dishes are done": no marker by that name, so it's Haiku's
         if parsed:
             path, args, reply = parsed
         else:
@@ -869,8 +858,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
                 reply = await dropoff_in(args.get("what", ""), request_clock)
             elif path == "/checkin/ask":
                 reply = checks.status(args.get("what", "")) if checks else "There are no check-ins set up."
-            elif path == "/stopwatch":
-                reply = await stopwatch.command(list(clocks.values()), clock, args.get("action", ""), args.get("name", ""))
+            elif path == "/marker":
+                reply = await marker.command(list(clocks.values()), clock, args.get("action", ""), args.get("name", ""),
+                                             ago=args.get("ago") or 0, at=args.get("at") or "")
             elif path == "/note":
                 notebook.add(args["text"])
                 await clock.alert("voice", text="{sun} NOTED", color="Aqua", anim="Pulse", sound="NoneSound",
@@ -896,9 +886,10 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
                 reply = reply or "Cleared."
                 if any(i.get("kind") == "checkin" for i in clock.unread.items):
                     reply += " Check-ins stay until they're done."
-                timing = sum(stopwatch.running(i) for i in clock.unread.items)  # a clear-all leaves them going
-                if timing:
-                    reply += " The stopwatch keeps running." if timing == 1 else " The stopwatches keep running."
+                going = marker.markers(clock)  # a clear-all leaves them going
+                if going:
+                    reply += f" {marker.called(going[0]).capitalize()} keeps going." if len(going) == 1 \
+                        else " The started markers keep going."
                 try:  # the clock shows it heard, with the same look as a confirmed check-in; the list is cleared either way
                     await clock.alert("voice", text="{smiley} CLEARED", color="Lime", anim="Pulse", sound="NoneSound",
                                       priority="critical")
@@ -916,19 +907,30 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         log.info("voice (%s): %r -> %s", via, text, reply)
         return web.json_response({"reply": reply, "via": via})
 
-    async def stopwatch_api(request):
-        """{"action": "start", "name"} or {"action": "stop" / "check" / "cancel", "id" or "name"}: the panel's
-        Stopwatch box. Answers {"say"} with what the spoken reply would be; 404 when there's no such stopwatch."""
+    async def marker_api(request):
+        """{"action": "start", "name", "ago" (minutes) or "at" (9:15)}, {"action": "check" / "done" / "cancel", "id"
+        or "name"} or {"action": "list"}: the panel's Started box. Answers {"say"} with what the spoken reply would
+        be; 404 when there's no such marker."""
         body = await read_body(request)
         clock = pick(request, body)
         try:
-            say = await stopwatch.command(list(clocks.values()), clock, str(body.get("action", "")),
-                                          str(body.get("name", "")), str(body.get("id", "")))
+            say = await marker.command(list(clocks.values()), clock, str(body.get("action", "")),
+                                       str(body.get("name", "")), str(body.get("id", "")),
+                                       ago=body.get("ago") or 0, at=str(body.get("at") or ""))
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         if say.startswith("There's no"):
             return web.json_response({"say": say, "error": say}, status=404)
         return web.json_response({"say": say})
+
+    async def time_log(request):
+        """The time log, newest first: {"entries": [{id, name, clock, start, done, end}]} (marker.TimeLog); at most
+        ?limit= of them (100)."""
+        try:
+            limit = max(1, min(int(request.query.get("limit", 100)), marker.MAX_LOG))
+        except ValueError:
+            return web.json_response({"error": "limit must be a number"}, status=400)
+        return web.json_response({"entries": marker.logbook().entries[::-1][:limit]})
 
     async def list_notes(request):
         return web.json_response(notebook.items)
@@ -1062,8 +1064,8 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             if not (checks and item.get("checkin")):
                 return "There's no check-in like that."
             return await checks.done(key=item["checkin"], taken=action == "took")
-        if action == "stop":
-            return await stopwatch.command(list(clocks.values()), clock, "stop", item_id=item["id"])
+        if action in ("done", "stop"):  # a marker's Done ("stop": a stopwatch's pop-up from before the markers)
+            return await marker.command(list(clocks.values()), clock, "done", item_id=item["id"])
         if action in ("clear", "cancel"):  # Dismiss, Done, Picked up; a timer's or hard stop's Cancel: the panel's Clear
             if action == "cancel" and item.get("kind") not in ("timer", "stages", "stop"):  # a pickup's would cancel it in the shop app
                 raise ValueError(f"no Cancel for a {item.get('kind') or item.get('source')}")
@@ -1089,7 +1091,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
                     web.get("/unread", list_unread), web.post("/unread/clear", clear_unread),
                     web.get("/settings", get_settings), web.post("/settings", set_settings),
-                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/stopwatch", stopwatch_api), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/", panel)])
+                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/", panel)])
     return app
 
 
@@ -1120,9 +1122,9 @@ async def main():
                     "start drop": lambda clock=clock: losttime.after_start(clock), "lost time": lambda clock=clock: losttime.watch(clock),
                     "replay": lambda clock=clock: unread.replay(clock),
                     "pickups": lambda clock=clock: pickups.watch(clock), "nudges": lambda clock=clock: nudges.watch(clock),
-                    "stopwatch": lambda clock=clock: stopwatch.watch(clock),
-                    "stopwatch screen": lambda clock=clock: statusring.watch(
-                        clock, stopwatch.screen, stopwatch.screen_bytes, stopwatch.SCREEN_SLOT, "stopwatch screen", None),
+                    "markers": lambda clock=clock: marker.watch(clock),
+                    "marker screen": lambda clock=clock: statusring.watch(
+                        clock, marker.screen, marker.screen_bytes, marker.SCREEN_SLOT, "marker screen", None),
                     "ring": lambda clock=clock: statusring.watch(clock), "schedule": lambda clock=clock: schedulering.watch(clock),
                     "animation": lambda clock=clock: animscreen.watch(clock),
                     "screensaver": lambda clock=clock: screensaver.watch(clock), "words": lambda clock=clock: ringwords.watch(clock),

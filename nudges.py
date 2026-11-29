@@ -183,7 +183,7 @@ def snooze_until(minutes, now=None):
 async def say(clock, text, sound):
     desktop.nudge(clock, text)  # with its snooze buttons, on the laptop too
     try:
-        await clock.notify(text=text[:120], sound=sound, **LOOK, waits=True)  # skipped while a stopwatch runs
+        await clock.notify(text=text[:120], sound=sound, **LOOK)
         log.info("%s: nudge: %s", clock.name, text)
     except Exception as e:
         log.warning("%s: nudge failed: %s", clock.name, e)

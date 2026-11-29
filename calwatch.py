@@ -188,7 +188,7 @@ async def watch(clock):
                 text = stage_text(stage, start, title)
                 desktop.show(clock, next((i for i in clock.unread.items if i.get("cal") == event), None), urgent=stage == 0)
                 try:
-                    await clock.notify(text=text, **LOOK, **ALERT, flash=stage == 0, waits=True)  # the start gets through a stopwatch
+                    await clock.notify(text=text, **LOOK, **ALERT, flash=stage == 0)
                     log.info("calendar alert: %s", text)
                 except Exception as e:
                     log.warning("calendar alert failed: %s", e)

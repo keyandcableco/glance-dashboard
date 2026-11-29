@@ -72,7 +72,7 @@ async def watch(clock, cfg):
             if not alert:
                 continue
             try:
-                await clock.alert("mail", keep=True, waits=True, **alert)  # listed, but shown only after a stopwatch
+                await clock.alert("mail", keep=True, **alert)
                 log.info("mail alert: %s", alert["text"])
             except Exception as e:
                 log.warning("mail alert failed (%s): %s", e, alert["text"])

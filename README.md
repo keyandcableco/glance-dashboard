@@ -39,22 +39,18 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   Presets on the panel. Up to 20 stages and 24 hours; labels up to 24 characters. A running staged timer
   takes the ring ahead of other countdowns (their alerts still fire), alerts once at the end, and can be
   renamed or cancelled but not moved.
-- **Stopwatch** ("hey glance, stopwatch for the glue", "how long's the stopwatch?", "stop the stopwatch", or
-  the panel): counts up. The clock's own timer only counts down, so the clock can't tick its seconds.
-  While one runs, the clock shows only it: the status ring lights its minutes behind the minute hand
-  from where it stood at the start, a full ring an hour, with a pip a whole hour, and a text screen gives
-  them in words ("23 MIN", "1H 05M"). Every other screen leaves the turn once the start's notice is done
-  (about 12 s, more for a long name; stopping brings them back as quickly), and the replay and the ring countdowns wait (but for a running staged timer, whose stages ring on the
-  clock's own timer). Only alerts due now, which come with the light flash, get through: a pickup,
-  drop-off, timer, hard stop or check-in due, a calendar event starting; texts from the people you chose
-  do too, and so do the answers to what you say or do on the panel. Everything else is held back until
-  it's stopped or cancelled: what goes on the unread list (mail, follow-ups) shows in the replay after,
-  and warnings, nudges and other passing alerts are skipped. Started, asked about or
-  stopped, the clock shows the time to the second once ("GLUE 23:41"). The start plays the Rise sound and
-  counts from it, not from when it was asked, so you can flip a switch on the sound and time from there.
-  The panel ticks it live. A stopped
-  one leaves the list 10 minutes later; a running one stays through a clear-all and stops itself after 24
-  hours. One per name.
+- **Started markers and a time log** ("hey glance, started the burn-in on the Juno", "... ten minutes ago",
+  "how long since I started the Juno burn-in?", "the Juno burn-in is done", "what did I start today?", or
+  the panel's Started box): a mark on the clock for something that has started, and a log of when each
+  one started and was done. The clock's own timer only counts down, so the clock's real minute hand does
+  the counting: the status ring lights the stretch from where the minute hand stood at the start up to
+  just behind it, a light every 75 seconds, a full ring an hour, and a pip for each whole hour; a text
+  screen gives the newest one's minutes ("23 MIN", "1H 05M"). Two show at once, each on its own ring in
+  its own colour; more wait on the list and in the replay. The start plays the Rise sound and shows
+  "JUNO BURN-IN STARTED" (said now, it counts from that sound); done shows how long it ran once and keeps
+  it in the log (`timelog.json`); cancel takes it off the log too. Everything else on the clock goes on as
+  usual. A running one stays through a clear-all and ends itself after 72 hours. One per name. The
+  stopwatch's words ("start a stopwatch", "stop the stopwatch") start and finish one called STOPWATCH.
 - **Forecast graph**: the next 24 hours of humidity, temperature or chance of rain drawn around the ring
   by the clock's own forecast display, with the current value on the text line (US National Weather
   Service, or Open-Meteo for non-commercial use elsewhere). It's on the clock part of the time, by
@@ -62,8 +58,8 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
 - **Unread list** that replays silently every 5 minutes until cleared.
 - **Status ring**, always on under the clock's time and date: one colored segment per unread item on the
   outer ring (the oldest 12; the oldest one pulses) and, while break reminders are on, your current active
-  stretch growing toward the break nudge on the inner ring; while a stopwatch runs, only its minutes on the
-  next two rings. It steps aside for alerts.
+  stretch growing toward the break nudge on the inner ring; the started markers on the two rings between.
+  It steps aside for alerts.
 - **Animation screen**: the clock's own fire animation over its time while a burn-in runs (a timer or
   staged timer with "burn" in its name or any stage), and a holiday animation on holidays.
 - **Screensaver** (off unless switched on): something different each time its screen comes round: the
@@ -89,13 +85,12 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   picks the next one, often the same one again). Switch each of the last seven on or off per clock on the
   panel (it's kept in `screens-<name>.json`); `status_ring = false`, `schedule_ring = false`,
   `animation_screen = false`, `screensaver = true` or `words_screen = false` in a clock's section only sets
-  where it starts. While a stopwatch runs, all but the status ring leave the turn, and its text screen
-  joins it (see Stopwatch).
+  where it starts. While a started marker runs, its text screen joins them.
 - **Hyperfocus nudges**: a break reminder after a long stretch of keyboard/mouse activity, wrap-up and
   closing-time nudges. Snooze from the panel.
 - **Voice**: `clockvoice.py` takes a transcribed sentence ("Sam's swinging by for the Juno after lunch").
   Common phrasings are matched instantly; anything looser goes to Claude Haiku with a small set of tools:
-  timers, pickups, hard stops, staged timers, stopwatches, messages, notes, changing what's set ("rename the 8:53 timer to bake",
+  timers, pickups, hard stops, staged timers, started markers, messages, notes, changing what's set ("rename the 8:53 timer to bake",
   "push Sam back to 3", "five more minutes", "move that to the kitchen clock"), cancelling, clearing,
   and, with an optional shop app,
   clocking in and out, the job you're on now, and waiting-on-customer follow-ups. Hook it to whatever dictation you use; it prints the reply and speaks it with
@@ -104,7 +99,7 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
 - **Several clocks** by name, each with its own sources, unread list and settings.
 - **Web control panel** at `http://localhost:8740/`, optionally reachable from your phone with a password.
 - **Desktop pop-ups** with buttons for what comes to the clocks (`desktop.py`): a pickup's Picked up, a
-  drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Cancel and then Done, a running stopwatch's Stop,
+  drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Cancel and then Done, a started marker's Done,
   Dismiss for mail and calendar events, Snooze for nudges. A button does what the panel's does; a pop-up
   closes by itself when its item leaves the clock. Any notification server that has buttons (here xfce4-notifyd).
 - Keeps the clock's time set (it asks the connected computer for the time; the bridge answers).
@@ -201,11 +196,12 @@ All on `http://127.0.0.1:8740`; every call takes an optional `clock` (name), def
 
 | Call | Body / query | |
 |---|---|---|
-| `POST /notify` | `text, color, anim, sound, mode, priority, keep, flash, source` | Show an alert; `keep` adds it to unread, `flash` opens with the light flash. While a stopwatch runs it's held (the answer says `held`; kept all the same) unless it has `flash` or `source` is `panel` |
+| `POST /notify` | `text, color, anim, sound, mode, priority, keep, flash, source` | Show an alert; `keep` adds it to unread, `flash` opens with the light flash |
 | `POST /pickup` | `kind` (`pickup`, `dropoff`, `timer` or `stop`), `name`, `when` (`40m`, `30s`, `1h30`, `2:30pm`, `14:30`) | |
 | `POST /dropoff/arrived` | `id` (an unread item's) or `what` (words from its text) | A drop-off has come in: off the clock, confirmed in the shop app; returns `say` |
 | `POST /stages` | `name`, `stages` (`[["50V", 15], …]` or `[{"label", "minutes"}]`), `repeat` | Up to 20 stages |
-| `POST /stopwatch` | `action` (`start`, `check`, `stop` or `cancel`), `name`, or `id` (an unread item's) | Returns `say`, as the spoken reply; 404 when there's no such stopwatch |
+| `POST /marker` | `action` (`start`, `check`, `done`, `cancel` or `list`), `name` or `id` (an unread item's), and for `start` or `done` optionally `ago` (minutes) or `at` (`9:15`, `9:15pm`) | A started marker; returns `say`, as the spoken reply; 404 when there's no such marker |
+| `GET /timelog` | `limit` (default 100) | The time log, newest first: `entries` of `id, name, clock, start, done, end` (`done`, `limit`, `gone`, or none while it runs) |
 | `POST /voice` | `text` | A spoken sentence; returns `reply` to say back |
 | `GET /unread`, `POST /unread/clear` | `id` (none: all) | |
 | `GET/POST /notes` | `text` to add; `id` with `done` or `delete` | |
@@ -266,7 +262,7 @@ The full reference, with every command, error code and setting found so far, is 
 ## Files
 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
-`textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `stopwatch.py` · `unread.py` · `nudges.py` ·
+`textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `marker.py` started markers and the time log · `unread.py` · `nudges.py` ·
 `notes.py` · `desktop.py` desktop pop-ups · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
 `set_setting.py` · `contrib/` · `PROTOCOL.md` the protocol reference
 
