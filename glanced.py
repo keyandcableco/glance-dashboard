@@ -777,7 +777,10 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         """Clock in or out through the shop app's desk-button API (GET /api/clock, POST /api/clock/toggle).
         A clock-out with what was done goes to POST /api/clock/out {"text"}: the shop app logs it on the
         instrument's work log when the session was all on one, else keeps the words for its split page.
-        It may wait on Haiku rewording the words, hence the longer wait."""
+        It may wait on Haiku rewording the words, hence the longer wait. Either way the shop app's own
+        "say" is spoken when it has one: since 2026-11-30 a clock-out logs its time at once and says where
+        it went, or that it waits on the Today page. An older shop app's toggle has none, so its since and
+        to_assign (every session still waiting to be split, not just this one) are put in words here."""
         if not clock_in and done.strip():
             try:
                 status, answer = await shopapp.call(shop_url, "POST", "/api/clock/out", {"text": done.strip()},
@@ -796,10 +799,14 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         if state["clocked_in"] == clock_in:
             since = f", since {state['since']}" if clock_in and state.get("since") else ""
             return f"You're already clocked {'in' if clock_in else 'out'}{since}."
-        status, state = await shopapp.call(shop_url, "POST", "/api/clock/toggle")
+        # a clock-out's toggle logs the session's time too, so it gets the same wait as /api/clock/out
+        status, state = await shopapp.call(shop_url, "POST", "/api/clock/toggle", timeout=40)
         if not 200 <= status < 300:
             return "The shop app couldn't change the clock."
-        if clock_in:
+        say = state.get("say")
+        if isinstance(say, str) and say.strip():  # "Clocked in.", or where this clock-out's time went
+            return say.strip()
+        if clock_in:  # an older shop app, without "say"
             return f"Clocked in at {state['since']}." if state.get("since") else "Clocked in."
         return "Clocked out. Split the time in the shop app." if state.get("to_assign") else "Clocked out."
 

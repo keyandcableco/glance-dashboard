@@ -168,8 +168,9 @@ say what you're working on (`POST /api/clock/job {"text"}`), and track waiting o
 (`GET /api/followups/due`, items with `id, label, waiting_on`) are nagged on the first clock at
 `followup_hours` (default 10 and 15) and dropped from the clock once resolved. Any app with these endpoints
 works (ours is a private Flask shop system), given these replies: `GET /api/clock` → `{"clocked_in", "since"}`;
-the toggle → `{"since", "to_assign"}`; other POSTs → an object whose `say` is spoken (or `"ok": false` on
-failure); `/api/followups/due` → `{"due": [...]}`.
+the toggle → an object whose `say` is spoken (where a clock-out's time went), or from an app without `say`,
+`{"since", "to_assign"}` (`to_assign`: how many sessions wait to be split); other POSTs → an object whose `say`
+is spoken (or `"ok": false` on failure); `/api/followups/due` → `{"due": [...]}`.
 
 Pickups and drop-offs are shared with it too (`pickupsync.py`, every minute): one added or changed on a clock
 is sent (`POST /api/pickups {"name", "at", "kind", "source": "glance", "ref"}`, `"at"` ISO 8601 with offset,
