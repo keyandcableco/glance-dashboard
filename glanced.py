@@ -51,6 +51,10 @@ from glance import CHAR, NOTIFY, PRIORITIES, build_notice, clock_text, enum_valu
 import glance_pb2 as pb  # on sys.path via glance
 
 PANEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.html")
+SOUND_SWITCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound-switch.html")
+# The pages that may show it in a frame: its own, and Greg's dashboard (served from the Pi). No other site's page
+# can frame it, so none can trick a click on the switch.
+SOUND_SWITCH_FRAMED_BY = "'self' https://keyandcable-pi.tailaeddec.ts.net:8450"
 SETTINGS_CMD = bytes([5, 0, 0, 0])
 TIMER, TIMER_STOP = 3, 10
 FLASH_S = 3.5  # the light flash runs 3 s; its scene is deleted after
@@ -361,8 +365,11 @@ class Clock:
             data = await self.client.read_gatt_char(losttime.STATE_CHAR)
         return int.from_bytes(bytes(data[:2]), "little")
 
-    async def update_settings(self, brightness=None, night_mode=None, dnd=None, dnd_from=None, dnd_till=None):
-        """Change only the given settings. brightness 0-255 is the low byte of displayBrightness (0 = auto)."""
+    async def update_settings(self, brightness=None, night_mode=None, dnd=None, dnd_from=None, dnd_till=None, mute=None):
+        """Change only the given settings. brightness 0-255 is the low byte of displayBrightness (0 = auto).
+        mute is permanentMute, the clock's only sound control: on or off, no level (PROTOCOL.md)."""
+        if mute is not None and not isinstance(mute, bool):
+            raise ValueError("mute must be true or false")
         s = await self.read_settings()
         if brightness is not None:
             s.displayBrightness = (s.displayBrightness & ~0xFF) | max(0, min(255, int(brightness)))
@@ -374,6 +381,8 @@ class Clock:
             s.dnd.fromHour = int(dnd_from) % 24
         if dnd_till is not None:
             s.dnd.tillHour = int(dnd_till) % 24
+        if mute is not None:
+            s.permanentMute = mute
         async with self.lock:
             await self.client.write_gatt_char(CHAR, SETTINGS_CMD + s.SerializeToString(), response=True)
         return await self.read_settings()
@@ -517,7 +526,8 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     def settings_json(s):
         return {"brightness": s.displayBrightness & 0xFF, "night_mode": s.nightModeEnabled,
-                "dnd": s.dnd.recurring, "dnd_from": s.dnd.fromHour, "dnd_till": s.dnd.tillHour}
+                "dnd": s.dnd.recurring, "dnd_from": s.dnd.fromHour, "dnd_till": s.dnd.tillHour,
+                "mute": s.permanentMute}
 
     async def get_settings(request):
         try:
@@ -527,7 +537,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     async def set_settings(request):
         body = await read_body(request)
-        keys = ("brightness", "night_mode", "dnd", "dnd_from", "dnd_till")
+        keys = ("brightness", "night_mode", "dnd", "dnd_from", "dnd_till", "mute")
         clock = pick(request, body)
         try:
             s = await clock.update_settings(**{k: body[k] for k in keys if k in body})
@@ -1094,11 +1104,14 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
     async def panel(request):
         return web.FileResponse(PANEL)
 
+    async def sound_switch(request):  # the clock's sound on/off alone, for a frame in another page (Greg's dashboard)
+        return web.FileResponse(SOUND_SWITCH, headers={"Content-Security-Policy": f"frame-ancestors {SOUND_SWITCH_FRAMED_BY}"})
+
     app = web.Application(middlewares=[password_check()])
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
                     web.get("/unread", list_unread), web.post("/unread/clear", clear_unread),
                     web.get("/settings", get_settings), web.post("/settings", set_settings),
-                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/", panel)])
+                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/sound-switch", sound_switch), web.get("/", panel)])
     return app
 
 

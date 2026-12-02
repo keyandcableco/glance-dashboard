@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glance sound</title>
+<!-- The clock's sound on/off alone (GET /sound-switch), made to sit in a frame in Greg's dashboard.
+     The clock has no volume level, only permanentMute (PROTOCOL.md). Its calls go to this bridge's own
+     /settings, so the bridge's same-page rule still holds. -->
+<style>
+  :root { --bg: #ffffff; --ink: #1f1d1a; --muted: #6d675f; --line: #e3dfd8; --hover: #f0ece5;
+          --on: #2f9e5b; --off: #c94a3a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #222126; --ink: #ece9e4; --muted: #9a948b; --line: #33313a; --hover: #2c2a31; }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; align-items: center; gap: 10px; padding: 0 12px; box-sizing: border-box; }
+  .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  button { font: inherit; border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px 3px 8px;
+           background: var(--bg); color: var(--ink); cursor: pointer; display: flex; align-items: center; gap: 6px; }
+  button:hover { background: var(--hover); }
+  button:disabled { cursor: default; opacity: .6; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  button.on .dot { background: var(--on); } button.muted .dot { background: var(--off); }
+</style>
+</head>
+<body>
+  <span class="name">Clock sound</span>
+  <span class="msg" id="msg"></span>
+  <button id="sw" disabled aria-pressed="false"><span class="dot"></span><span id="label">…</span></button>
+<script>
+const sw = document.getElementById("sw"), label = document.getElementById("label"), msg = document.getElementById("msg");
+let muted = null, busy = false;
+
+function show(m, note) {
+  muted = m;
+  sw.className = m === null ? "" : (m ? "muted" : "on");
+  sw.disabled = m === null || busy;
+  sw.setAttribute("aria-pressed", String(!!m));
+  label.textContent = m === null ? "?" : (m ? "Muted" : "On");
+  sw.title = m === null ? "" : (m ? "Muted: click to turn the clock's sounds back on" : "On: click to mute the clock");
+  msg.textContent = note || "";
+}
+
+async function call(body) {
+  const r = await fetch("/settings", body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+async function load() {
+  if (busy) return;
+  try { show(!!(await call()).mute); }
+  catch (e) { show(null, /not connected/.test(e.message) ? "clock not connected" : "bridge not answering"); }
+}
+
+sw.onclick = async () => {
+  if (muted === null || busy) return;
+  busy = true; sw.disabled = true; msg.textContent = "…";
+  let now = muted, note = "";
+  try {
+    now = !!(await call()).mute;  // as the clock has it now, in case it was switched elsewhere since the last look
+    now = !!(await call({ mute: !now })).mute;
+  }
+  catch (e) { note = "not changed"; }
+  busy = false; show(now, note);
+};
+
+load();
+setInterval(() => { if (!document.hidden) load(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
