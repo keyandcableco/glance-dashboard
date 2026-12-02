@@ -138,7 +138,8 @@ cp config.example.toml config.toml   # then edit
   Set it on the panel.
 - **Night mode** dims the clock and hides the hour dots; **quiet hours** hold back all but critical alerts.
   Both are on the panel.
-- **Sound** has no volume level, only on/off (`permanentMute`): the panel's Mute switch.
+- **Sound** has no volume level, and the clock's own `permanentMute` doesn't silence it: the panel's Mute
+  switch is the bridge's, sending alerts without sound.
 
 ### Run
 
@@ -207,7 +208,8 @@ All on `http://127.0.0.1:8740`; every call takes an optional `clock` (name), def
 | `POST /voice` | `text` | A spoken sentence; returns `reply` to say back |
 | `GET /unread`, `POST /unread/clear` | `id` (none: all) | |
 | `GET/POST /notes` | `text` to add; `id` with `done` or `delete` | |
-| `GET/POST /settings` | `brightness, night_mode, dnd, dnd_from, dnd_till, mute` | The clock's own settings. `mute` (true or false) is `permanentMute`, the clock's only sound control: it has no volume level |
+| `GET/POST /settings` | `brightness, night_mode, dnd, dnd_from, dnd_till` | The clock's own settings |
+| `GET/POST /mute` | `mute` (true or false) | Alerts go out without sound while it's on; kept in `mute-<clock>.json`. The clock has no volume level, and its own `permanentMute` doesn't silence it. Its own sounds (a countdown's end, an alarm, the hourly chime) still ring |
 | `GET /sound-switch` | | The clock's sound on/off alone, a small page to put in a frame in another page |
 | `GET/POST /nudges` | `breaks, break_minutes, pause_minutes, closing, closing_days, snooze_minutes` | |
 | `GET/POST /calendars` | `add: {name, url}` (a secret iCal address, checked by reading it once) or `remove: id` | A clock's calendars by name and host; the addresses stay in `calendars-<name>.json` (mode 0600) and are never sent back |

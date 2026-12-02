@@ -24,3 +24,4 @@ timelog.json
 __pycache__/
 upstream/
 old-experiments/
+mute-*.json

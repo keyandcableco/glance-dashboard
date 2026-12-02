@@ -1,107 +1,96 @@
-"""The clock's sound on/off (permanentMute, its only sound control): GET/POST /settings and the /sound-switch page.
+"""Mute: alerts go out without sound (GET/POST /mute, the /sound-switch page). The bridge does it, since the
+clock's own permanentMute doesn't silence it (bench, 2026-12-01).
 
     .venv/bin/python -m unittest discover -s tests
 """
 import asyncio
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import glanced  # noqa: E402
-from glance import pb  # noqa: E402
-
-# Fields 15-18 aren't in our proto (PROTOCOL.md); a Settings write must carry them back unchanged.
-UNKNOWN = bytes([15 << 3, 1, 0x90, 0x01, 0])  # field 15 = 1, field 18 = 0 (its tag is two bytes)
 
 
-class SettingsLink:
-    """A stand-in Bluetooth link whose Settings read back what was last written."""
-    is_connected = True
+def clock_in(folder, name="stand-in-test"):
+    """glanced's own Clock, its mute kept in folder and its notices recorded instead of sent."""
+    clock = glanced.Clock(name, "00:00:00:00:00:00")
+    clock.mute_path = Path(folder) / f"mute-{name}.json"
+    clock.muted = clock.load_muted()
+    clock.unread.path, clock.unread.items = Path(folder) / "unread.json", []
+    clock.sent = []
 
-    def __init__(self, settings):
-        self.data = settings.SerializeToString() + UNKNOWN
-        self.writes = []
-
-    async def read_gatt_char(self, _char):
-        return bytearray(self.data)
-
-    async def write_gatt_char(self, _char, data, response=True):
-        data = bytes(data)
-        self.writes.append(data)
-        self.data = data[len(glanced.SETTINGS_CMD):]
-
-
-def clock_with(**fields):
-    s = pb.Settings(nightModeEnabled=True, dateFormat=0, pointsAlwaysEnabled=False, displayBrightness=40,
-                    timeModeEnable=True, timeFormat12=False, **fields)
-    s.dnd.recurring, s.dnd.fromHour, s.dnd.tillHour = True, 23, 7
-    clock = glanced.Clock("stand-in-test", "00:00:00:00:00:00")
-    clock.client = SettingsLink(s)
+    async def show(data, flash=False, quiet=None):
+        clock.sent.append(bytes(data))
+    clock.show = show
     return clock
 
 
 class Mute(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
     def run_app(self, clock, steps):
         from aiohttp.test_utils import TestClient, TestServer
 
         async def run():
-            async with TestClient(TestServer(glanced.make_app({"shop": clock}))) as client:
+            async with TestClient(TestServer(glanced.make_app({clock.name: clock}))) as client:
                 await steps(client)
         asyncio.run(run())
 
-    def test_get_and_set(self):
-        clock = clock_with()
+    def test_notice_without_sound_when_muted(self):
+        clock = clock_in(self.folder.name)
+        loud = clock.notice(text="ORDER", sound="Bells")
+        silent = clock.notice(text="ORDER", sound="NoneSound")
+        self.assertNotEqual(loud, silent)
+        clock.set_muted(True)
+        self.assertEqual(clock.notice(text="ORDER", sound="Bells"), silent)
+        self.assertEqual(clock.notice(text="ORDER"), silent)  # the default sound too
+        with self.assertRaises(ValueError):  # a bad name still fails, muted or not
+            clock.notice(text="ORDER", sound="Kazoo")
+        clock.set_muted(False)
+        self.assertEqual(clock.notice(text="ORDER", sound="Bells"), loud)
+
+    def test_kept_across_restarts(self):
+        clock = clock_in(self.folder.name)
+        self.assertFalse(clock.muted)
+        clock.set_muted(True)
+        self.assertTrue(clock_in(self.folder.name).muted)
+        clock.set_muted(False)
+        self.assertFalse(clock_in(self.folder.name).muted)
+        Path(clock.mute_path).write_text("not json")
+        self.assertFalse(clock_in(self.folder.name).muted)  # a damaged file: sound on
+
+    def test_api(self):
+        clock = clock_in(self.folder.name)  # never connected: mute doesn't need the clock
 
         async def steps(client):
-            r = await client.get("/settings")
-            self.assertEqual((r.status, (await r.json())["mute"]), (200, False))
-            r = await client.post("/settings", json={"mute": True})
-            body = await r.json()
-            self.assertEqual((r.status, body["mute"]), (200, True))
-            self.assertEqual((body["brightness"], body["dnd"], body["dnd_from"], body["dnd_till"]), (40, True, 23, 7))
-            s = pb.Settings()
-            s.ParseFromString(clock.client.data)
-            self.assertTrue(s.permanentMute)
-            self.assertTrue(clock.client.data.endswith(UNKNOWN))  # fields 15-18 kept
-            r = await client.post("/settings", json={"mute": False})
-            self.assertEqual((await r.json())["mute"], False)
-            self.assertEqual(len(clock.client.writes), 2)
-        self.run_app(clock, steps)
-
-    def test_other_settings_leave_mute_alone(self):
-        clock = clock_with(permanentMute=True)
-
-        async def steps(client):
-            r = await client.post("/settings", json={"brightness": 90})
-            body = await r.json()
-            self.assertEqual((body["brightness"], body["mute"]), (90, True))
-        self.run_app(clock, steps)
-
-    def test_mute_must_be_true_or_false(self):
-        clock = clock_with()
-
-        async def steps(client):
+            r = await client.get("/mute")
+            self.assertEqual((r.status, await r.json()), (200, {"mute": False}))
+            r = await client.post("/mute", json={"mute": True})
+            self.assertEqual((r.status, await r.json()), (200, {"mute": True}))
             for bad in ("false", 1, None, "yes"):
-                r = await client.post("/settings", json={"mute": bad})
-                if bad is None:  # left out, as if not sent
-                    self.assertEqual(r.status, 200)
-                    continue
+                r = await client.post("/mute", json={"mute": bad})
                 self.assertEqual(r.status, 400, bad)
-            self.assertEqual(len(clock.client.writes), 1)  # only the null one wrote, and it changed nothing
-            s = pb.Settings()
-            s.ParseFromString(clock.client.data)
-            self.assertFalse(s.permanentMute)
+            self.assertTrue(clock.muted)
+            r = await client.post("/notify", json={"text": "ORDER", "sound": "Bells"})
+            self.assertEqual(r.status, 200)
+            self.assertEqual(clock.sent[-1], clock.notice(text="ORDER", sound="NoneSound"))
+            r = await client.post("/mute", json={"mute": False})
+            self.assertEqual((await r.json())["mute"], False)
         self.run_app(clock, steps)
 
-    def test_not_connected(self):
-        clock = glanced.Clock("stand-in-test", "00:00:00:00:00:00")
+    def test_unsaveable(self):
+        clock = clock_in(self.folder.name)
+        clock.mute_path = Path(self.folder.name) / "gone" / "mute.json"
 
         async def steps(client):
-            r = await client.post("/settings", json={"mute": True})
-            self.assertEqual(r.status, 503)
-            self.assertIn("not connected", (await r.json())["error"])
+            r = await client.post("/mute", json={"mute": True})
+            self.assertEqual(r.status, 500)
+            self.assertFalse(clock.muted)  # not saved, not changed
         self.run_app(clock, steps)
 
     def test_sound_switch_page(self):
@@ -111,9 +100,9 @@ class Mute(unittest.TestCase):
             self.assertEqual(r.headers["Content-Security-Policy"],
                              "frame-ancestors 'self' https://keyandcable-pi.tailaeddec.ts.net:8450")
             text = await r.text()
-            self.assertIn('fetch("/settings"', text)
+            self.assertIn('fetch("/mute"', text)
             self.assertIn("mute: !now", text)
-        self.run_app(clock_with(), steps)
+        self.run_app(clock_in(self.folder.name), steps)
 
 
 if __name__ == "__main__":

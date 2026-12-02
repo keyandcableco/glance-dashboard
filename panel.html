@@ -577,7 +577,7 @@
         <div style="margin-top:12px">
           <label class="tog"><input type="checkbox" class="switch" id="night"> Night mode (dims, hides hour dots)</label>
           <label class="tog"><input type="checkbox" class="switch" id="dnd"> Quiet hours</label>
-          <label class="tog"><input type="checkbox" class="switch" id="mute"> Mute (no beeps or chimes)</label>
+          <label class="tog"><input type="checkbox" class="switch" id="mute"> Mute alerts (takes effect at once)</label>
         </div>
         <div class="quiet">
           <svg id="quietDial" viewBox="-40 -40 80 80" aria-hidden="true"></svg>
@@ -586,7 +586,7 @@
             <label class="field">Quiet until (hour) <input type="number" id="dndTill" min="0" max="23"></label>
           </div>
         </div>
-        <p class="hint">During quiet hours only critical alerts show. Unread replays are silent and always show. The clock has no volume level: Mute turns all its sounds off until switched back.</p>
+        <p class="hint">During quiet hours only critical alerts show. Unread replays are silent and always show. The clock has no volume level, and its own mute doesn&rsquo;t work, so Mute sends every alert without its sound until switched back. The clock&rsquo;s own sounds still ring: a countdown&rsquo;s end, an alarm, the hourly chime.</p>
         <div class="actions end"><button class="btn primary" id="saveSettings">Save settings</button></div>
       </section>
 
@@ -1001,7 +1001,7 @@ $("clocks").addEventListener("click", e => {
   CLOCK = b.dataset.clock;
   try { localStorage.setItem("clock", CLOCK); } catch {}
   $("clocks").querySelectorAll("[data-clock]").forEach(x => x.setAttribute("aria-pressed", x === b));
-  loadStatus(); loadUnread(); loadSettings(); loadNudges(); loadScreens(); loadCalendars(); loadMessage();
+  loadStatus(); loadUnread(); loadSettings(); loadMute(); loadNudges(); loadScreens(); loadCalendars(); loadMessage();
 });
 
 async function loadStatus() {
@@ -1048,7 +1048,6 @@ async function loadSettings() {
     $("brightness").value = s.brightness; showBrightness();
     $("night").checked = s.night_mode; $("dnd").checked = s.dnd;
     $("dndFrom").value = s.dnd_from; $("dndTill").value = s.dnd_till;
-    $("mute").checked = !!s.mute; muteTouched = false;
     drawQuiet(); renderFacts(); drawFace();
   } catch (e) { S.settings = null; setText("fQuiet", "Settings unknown"); setGlyph("gQuiet", miniRing([])); drawFace(); toast("Couldn't read settings: " + e.message, true); }
 }
@@ -1356,16 +1355,21 @@ function drawQuiet() {
   $("quietDial").innerHTML = s;
 }
 $("brightness").oninput = showBrightness;
-let muteTouched = false;
-$("mute").addEventListener("change", () => { muteTouched = true; });
+// Mute (POST /mute) is the bridge's, not a clock setting: it works while the clock is away, and goes at once
+async function loadMute() {
+  try { $("mute").checked = !!(await api("/mute")).mute; } catch (e) { toast("Couldn't read mute: " + e.message, true); }
+}
+$("mute").addEventListener("change", async () => {
+  try {
+    const r = await api("/mute", { mute: $("mute").checked });
+    $("mute").checked = r.mute; toast(r.mute ? "Muted: alerts come without sound" : "Sound on");
+  } catch (e) { toast("Not changed: " + e.message, true); loadMute(); }
+});
 ["dndFrom", "dndTill", "dnd"].forEach(id => $(id).addEventListener("input", drawQuiet));
 $("saveSettings").onclick = async () => {
   try {
     const body = { brightness: +$("brightness").value, night_mode: $("night").checked,
       dnd: $("dnd").checked, dnd_from: +$("dndFrom").value, dnd_till: +$("dndTill").value };
-    // Mute is sent only when switched here, so a panel open since before the dashboard's switch, or one
-    // that couldn't read the settings, doesn't undo it
-    if (muteTouched) body.mute = $("mute").checked;
     await api("/settings", body);
     toast("Settings saved"); loadSettings();
   } catch (e) { toast("Not saved: " + e.message, true); }
@@ -1759,7 +1763,7 @@ function dmHeading(h, dm, label) { h.dataset.dm = dm; h.innerHTML = dmSVG(dm) + 
 document.querySelectorAll("[data-dm]").forEach(h => dmHeading(h, h.dataset.dm, h.textContent));
 showBrightness(); drawQuiet(); preview(); showKind(); rwPreview(); drawFace();
 renderScreens(null);
-loadOptions(); loadNotes(); loadCheckins(); loadTimeLog(); loadStatus().then(() => { loadUnread(); loadSettings(); loadNudges(); loadScreens(); loadCalendars(); loadMessage(); });
+loadOptions(); loadNotes(); loadCheckins(); loadTimeLog(); loadStatus().then(() => { loadUnread(); loadSettings(); loadMute(); loadNudges(); loadScreens(); loadCalendars(); loadMessage(); });
 setInterval(() => { loadStatus(); loadUnread(); loadNotes(); loadScreens(); loadCalendars(); loadMessage(); loadCheckins(); loadTimeLog(); api("/nudges").then(showSnooze).catch(() => {}); }, 10000);
 let shownHour = new Date().getHours();
 setInterval(() => {

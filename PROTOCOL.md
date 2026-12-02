@@ -116,6 +116,7 @@ Fields in Hypfer's proto that behave differently on 1.6.7:
 | Field | Behaviour on 1.6.7 |
 |---|---|
 | 6, 7 mgrSilentIntervalMin/Max | don't exist; setting them does nothing (seen) |
+| 4 permanentMute | doesn't silence the clock (seen, 2026-12-01): set true and read back true, then a played sound (command 45, Bells) and a critical Notify with Bells both rang, heard by ear. Turned off again. The bridge mutes instead (POST /mute: notices sent with NoneSound) |
 | 13 mgrUserActivityTimeout | seconds, default 600: how long after the last write before the always-on dots go out (expected). Set to 30, nothing visible changed (seen twice, the second time in an empty, dark room for 100 s, with night mode off) |
 
 Fields not in his proto:

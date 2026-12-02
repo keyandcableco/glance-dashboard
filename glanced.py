@@ -11,10 +11,12 @@ import contextlib
 import base64
 import hmac
 import datetime
+import json
 import logging
 import os
 import re
 import time
+from pathlib import Path
 
 from aiohttp import web
 from bleak import BleakClient
@@ -166,6 +168,8 @@ class Clock:
         self.flashing = asyncio.Lock()  # one flash and its notice at a time: flashes share one slot
         self.sound_stop = None  # the task that stops a played sound
         self.sounding = asyncio.Lock()  # one play or stop at a time, so a stop never cuts the next sound short
+        self.mute_path = Path(__file__).resolve().parent / f"mute-{name}.json"
+        self.muted = self.load_muted()
         self.linked_offset = None  # the UTC offset when the link was made: the clock read the time then
 
     async def countdown(self, due, owner, text):
@@ -282,10 +286,30 @@ class Clock:
             except Exception as e:
                 log.warning("%s: dropping the link failed: %s", self.name, str(e) or type(e).__name__)
 
-    @staticmethod
-    def notice(text, color="Lime", anim="Pulse", sound="Radar", mode="Repeat", priority="high", strict=False):
-        """The bytes of a Notify command; raises ValueError (or KeyError for priority) on bad names."""
+    def notice(self, text, color="Lime", anim="Pulse", sound="Radar", mode="Repeat", priority="high", strict=False):
+        """The bytes of a Notify command; raises ValueError (or KeyError for priority) on bad names. Muted, it has
+        no sound (the name is still checked)."""
+        if self.muted:
+            enum_value(pb.Sound, sound)
+            sound = "NoneSound"
         return bytes([NOTIFY, PRIORITIES[priority], 0, 0]) + build_notice(text, anim, sound, color, mode, strict)
+
+    def load_muted(self):
+        try:
+            return json.loads(self.mute_path.read_text()).get("muted") is True
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def set_muted(self, muted):
+        """Mute: every notice goes out with no sound. The bridge does it, since the clock's own permanentMute
+        doesn't silence it (2026-12-01: set and read back, a played sound and a notice's still rang). The
+        clock's own sounds still ring: a countdown's end, an alarm, the hourly chime. Kept across restarts."""
+        if not isinstance(muted, bool):
+            raise ValueError("mute must be true or false")
+        tmp = self.mute_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"muted": muted}))
+        tmp.replace(self.mute_path)
+        self.muted = muted
 
     async def flash(self):
         """The red light flash on all four rings, then its scene deleted, which is tried twice since a
@@ -365,11 +389,8 @@ class Clock:
             data = await self.client.read_gatt_char(losttime.STATE_CHAR)
         return int.from_bytes(bytes(data[:2]), "little")
 
-    async def update_settings(self, brightness=None, night_mode=None, dnd=None, dnd_from=None, dnd_till=None, mute=None):
-        """Change only the given settings. brightness 0-255 is the low byte of displayBrightness (0 = auto).
-        mute is permanentMute, the clock's only sound control: on or off, no level (PROTOCOL.md)."""
-        if mute is not None and not isinstance(mute, bool):
-            raise ValueError("mute must be true or false")
+    async def update_settings(self, brightness=None, night_mode=None, dnd=None, dnd_from=None, dnd_till=None):
+        """Change only the given settings. brightness 0-255 is the low byte of displayBrightness (0 = auto)."""
         s = await self.read_settings()
         if brightness is not None:
             s.displayBrightness = (s.displayBrightness & ~0xFF) | max(0, min(255, int(brightness)))
@@ -381,8 +402,6 @@ class Clock:
             s.dnd.fromHour = int(dnd_from) % 24
         if dnd_till is not None:
             s.dnd.tillHour = int(dnd_till) % 24
-        if mute is not None:
-            s.permanentMute = mute
         async with self.lock:
             await self.client.write_gatt_char(CHAR, SETTINGS_CMD + s.SerializeToString(), response=True)
         return await self.read_settings()
@@ -526,8 +545,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     def settings_json(s):
         return {"brightness": s.displayBrightness & 0xFF, "night_mode": s.nightModeEnabled,
-                "dnd": s.dnd.recurring, "dnd_from": s.dnd.fromHour, "dnd_till": s.dnd.tillHour,
-                "mute": s.permanentMute}
+                "dnd": s.dnd.recurring, "dnd_from": s.dnd.fromHour, "dnd_till": s.dnd.tillHour}
 
     async def get_settings(request):
         try:
@@ -537,7 +555,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     async def set_settings(request):
         body = await read_body(request)
-        keys = ("brightness", "night_mode", "dnd", "dnd_from", "dnd_till", "mute")
+        keys = ("brightness", "night_mode", "dnd", "dnd_from", "dnd_till")
         clock = pick(request, body)
         try:
             s = await clock.update_settings(**{k: body[k] for k in keys if k in body})
@@ -547,6 +565,22 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             return web.json_response({"error": str(e)}, status=503)
         log.info("%s: settings: %s", clock.name, body)
         return web.json_response(settings_json(s))
+
+    async def get_mute(request):
+        return web.json_response({"mute": pick(request).muted})
+
+    async def set_mute(request):
+        """{"mute": true or false}: alerts without sound, or with it again. Doesn't need the clock connected."""
+        body = await read_body(request)
+        clock = pick(request, body)
+        try:
+            clock.set_muted(body.get("mute"))
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except OSError as e:
+            return web.json_response({"error": f"not saved: {e}"}, status=500)
+        log.info("%s: %s", clock.name, "muted" if clock.muted else "sound on")
+        return web.json_response({"mute": clock.muted})
 
     async def add_stages(request):
         """{"name", "stages": [[label, minutes], ...] or [{"label", "minutes"}], "repeat"}"""
@@ -1111,7 +1145,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
                     web.get("/unread", list_unread), web.post("/unread/clear", clear_unread),
                     web.get("/settings", get_settings), web.post("/settings", set_settings),
-                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/sound-switch", sound_switch), web.get("/", panel)])
+                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/mute", get_mute), web.post("/mute", set_mute), web.get("/sound-switch", sound_switch), web.get("/", panel)])
     return app
 
 
