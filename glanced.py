@@ -1202,6 +1202,8 @@ async def main():
     if cfg.get("desktop", {}).get("popups", True):  # what comes to the clocks pops up on this desktop too, with buttons
         desktop.desk = desktop.Desk(clocks)
         tasks.append(asyncio.create_task(supervised("desktop", desktop.desk.run)))
+        tasks += [asyncio.create_task(supervised(f"{name} link warning", lambda clock=clock: desktop.watch_link(clock)))
+                  for name, clock in clocks.items()]
     runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk))
     await runner.setup()
     port = cfg.get("port", 8740)

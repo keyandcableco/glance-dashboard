@@ -102,6 +102,7 @@ of his `Glance.proto`, fixed so `protoc` accepts it. Everything here builds on t
   drop-off's Arrived, a check-in's Took it or Skip, a timer's or hard stop's Cancel and then Done, a started marker's Done,
   Dismiss for mail and calendar events, Snooze for nudges. A button does what the panel's does; a pop-up
   closes by itself when its item leaves the clock. Any notification server that has buttons (here xfce4-notifyd).
+  A clock with no Bluetooth link for 15 minutes gets a pop-up too, up until it's back.
 - Keeps the clock's time set (it asks the connected computer for the time; the bridge answers).
 
 ## Requirements

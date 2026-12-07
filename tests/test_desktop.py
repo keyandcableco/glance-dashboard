@@ -380,6 +380,99 @@ class PopUps(unittest.TestCase):
         self.run_desk(steps)
 
 
+class LinkWarning(unittest.TestCase):
+    """A clock with no link for LINK_WARN_MINUTES: one pop-up, up until the link is back, then a short note."""
+    def run_desk(self, steps, ready=True):
+        async def run():
+            with tempfile.TemporaryDirectory() as folder:
+                clock = StandInClock(folder)
+                clock.connected = False
+                desk = ready_desk({"shop": clock}, folder) if ready else desktop.Desk({"shop": clock}, path=Path(folder) / "d.json")
+                with mock.patch.object(desktop, "desk", desk):
+                    await steps(desk, clock, desktop.LinkWatch(clock))
+        asyncio.run(run())
+
+    def test_warns_once_after_the_wait_and_closes_when_back(self):
+        async def steps(desk, clock, link):
+            warn = desktop.LINK_WARN_MINUTES * 60
+            link.check(T0)
+            link.check(T0 + warn - 1)
+            await settle(desk)
+            self.assertEqual(desk.bus.sent("Notify"), [])  # not before the wait
+            link.check(T0 + warn)
+            link.check(T0 + warn + 30)
+            await settle(desk)
+            (sent,) = desk.bus.sent("Notify")  # once
+            self.assertEqual(sent[3], "Shop clock not connected")
+            self.assertIn("(15 min)", sent[4])
+            self.assertEqual((sent[5], sent[6]["urgency"].value, sent[7]), ([], 2, 0))
+            await desk.sync(T0 + warn + 40)
+            self.assertEqual(desk.bus.sent("CloseNotification"), [])  # still down: stays up
+            clock.connected = True
+            await desk.sync(T0 + warn + 50)
+            self.assertEqual(desk.bus.sent("CloseNotification"), [[101]])
+            link.check(T0 + warn + 60)
+            await settle(desk)
+            back = desk.bus.sent("Notify")[-1]
+            self.assertEqual((back[4], back[7]), ("Shop clock connected again after 16 min.", desktop.BACK_MS))
+            link.check(T0 + warn + 90)  # nothing more while it's up
+            clock.connected = False  # a new outage starts its own wait
+            link.check(T0 + warn + 120)
+            link.check(T0 + warn + 150)
+            await settle(desk)
+            self.assertEqual(len(desk.bus.sent("Notify")), 2)
+        self.run_desk(steps)
+
+    def test_a_short_drop_says_nothing(self):
+        async def steps(desk, clock, link):
+            link.check(T0)
+            clock.connected = True
+            link.check(T0 + 60)
+            await settle(desk)
+            self.assertEqual(desk.bus.sent("Notify"), [])
+        self.run_desk(steps)
+
+    def test_closed_by_hand_stays_closed_but_a_new_server_gets_it_again(self):
+        async def steps(desk, clock, link):
+            warn = desktop.LINK_WARN_MINUTES * 60
+            link.check(T0)
+            link.check(T0 + warn)
+            await settle(desk)
+            desk.on_message(signal("NotificationClosed", 101, 2))  # Greg's x
+            self.assertEqual(desk.shown, {})
+            link.check(T0 + warn + 30)
+            await settle(desk)
+            self.assertEqual(len(desk.bus.sent("Notify")), 1)
+            desk.server_changed(":1.99", "this-boot|:1.99|9")  # a new login: the old pop-ups are gone
+            link.check(T0 + warn + 60)
+            await settle(desk)
+            self.assertEqual(len(desk.bus.sent("Notify")), 2)
+            self.assertEqual(list(desk.shown), ["link|shop"])
+        self.run_desk(steps)
+
+    def test_no_server_yet_waits_for_one(self):
+        async def steps(desk, clock, link):
+            warn = desktop.LINK_WARN_MINUTES * 60
+            link.check(T0)
+            link.check(T0 + warn)  # no bus: nothing, and nothing raised
+            desk.bus = FakeBus()
+            desk.server_changed(OWNER, RUN)
+            link.check(T0 + warn + 30)
+            await settle(desk)
+            (sent,) = desk.bus.sent("Notify")
+            self.assertIn("(16 min)", sent[4])
+        self.run_desk(steps, ready=False)
+
+    def test_bridge_without_pop_ups(self):
+        async def steps(desk, clock, link):
+            with mock.patch.object(desktop, "desk", None):
+                link.check(T0)
+                link.check(T0 + desktop.LINK_WARN_MINUTES * 60)
+                clock.connected = True
+                link.check(T0 + desktop.LINK_WARN_MINUTES * 60 + 30)
+        self.run_desk(steps)
+
+
 class Buttons(unittest.TestCase):
     run_desk = PopUps.run_desk
 

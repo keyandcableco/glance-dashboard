@@ -35,6 +35,10 @@ gone. Ids from another server run (a new login, a restarted server, the next boo
 over) are never used: by then they can belong to another program's pop-ups. Off with [desktop] popups = false
 in config.toml. Without a desktop (a Pi) nothing pops up, and the bus isn't asked to start a notification
 server (NO_AUTOSTART).
+
+A clock with no link for LINK_WARN_MINUTES gets a pop-up of its own (watch_link), up until the link is back, when
+it closes and a short "back" note shows. Why (Greg, 2026-12-07): the shop clock hung and dropped at 00:28, and
+nothing said so until he saw it dark at 5:30; its only sign was the panel's "Clock not connected".
 """
 import asyncio
 import contextlib
@@ -68,6 +72,9 @@ NUDGE_MINUTES = 30  # a nudge's pop-up closes by itself after this
 KEEP_IDS = 500  # our newest ids, for ours()
 MAX_MISSED = 100  # items that alerted with no server there, put up when one comes
 DISMISSED = {"mail": "Shop mail", "followup": "Shop app follow-up"}  # kept alerts with a Dismiss: source -> what it is
+LINK_WARN_MINUTES = 15  # a clock with no link this long gets its pop-up (watch_link)
+LINK_CHECK_S = 30
+BACK_MS = 60000  # how long the "back" note shows
 
 log = logging.getLogger("glanced.desktop")
 desk = None  # the bridge's Desk, once main() has made one; without it nothing pops up (tests, the CLIs)
@@ -91,6 +98,44 @@ def nudge(clock, text):
     """A nudge's pop-up (nudges.say), with its snooze buttons."""
     if desk is not None:
         desk.nudge(clock, text)
+
+
+async def watch_link(clock, now=time.time):
+    """Warn on the laptop when a clock has had no link for LINK_WARN_MINUTES (from when this first saw it down, so
+    from the bridge's start for one that never linked), once an outage; the pop-up closes when the link is back
+    (Desk.sync) and a "back" note follows. Put up again on a new notification server run if the link is still down."""
+    link = LinkWatch(clock)
+    while True:
+        link.check(now())
+        await asyncio.sleep(LINK_CHECK_S)
+
+
+class LinkWatch:
+    """watch_link's state for one clock: check() is one look."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.down_since = None
+        self.shown_on = None  # the server run the warning went up on; None: not warned this outage
+
+    def check(self, t):
+        clock = self.clock
+        if clock.connected:
+            if self.down_since is not None and self.shown_on is not None:
+                log.info("%s: link back after %s", clock.name, span(t - self.down_since))
+                if desk is not None:
+                    desk.link_back(clock, t - self.down_since)
+            self.down_since, self.shown_on = None, None
+            return
+        if self.down_since is None:
+            self.down_since = t
+        if t - self.down_since < LINK_WARN_MINUTES * 60 or desk is None or not desk.ready():
+            return
+        if self.shown_on != desk.server:  # not up yet, or its server run has gone
+            if self.shown_on is None:
+                log.warning("%s: no link for %s; warning on the laptop", clock.name, span(t - self.down_since))
+            self.shown_on = desk.server
+            desk.link_down(clock, self.down_since, t)
 
 
 def ours(notification_id):
@@ -232,6 +277,26 @@ class Desk:
         except Exception as e:
             log.warning("no pop-up for the nudge %r: %s", text, e)
 
+    def link_down(self, clock, since, now):
+        """The no-link warning (watch_link), up until the link is back (stale)."""
+        try:
+            self.spawn(self.put(f"link|{clock.name}", {"clock": clock.name, "link": since},
+                                f"{clock.name.capitalize()} clock not connected",
+                                f"No link since {at(since)} ({span(now - since)}). If it's dark, hold its side button "
+                                "to restart it; the bridge keeps trying every 5 minutes.", [], urgent=True))
+        except Exception as e:
+            log.warning("no pop-up for %s's lost link: %s", clock.name, e)
+
+    def link_back(self, clock, down_s):
+        if self.ready():
+            self.spawn(self.back(f"{clock.name.capitalize()} clock connected again after {span(down_s)}."))
+
+    async def back(self, text):
+        try:
+            await self.notify(APP, text, expire=BACK_MS)
+        except Exception as e:
+            log.warning("pop-up %r failed: %s", text, str(e) or type(e).__name__)
+
     def miss(self, key, name, item_id):
         self.missed.pop(key, None)
         self.missed[key] = (name, item_id)
@@ -310,6 +375,9 @@ class Desk:
         """Whether a pop-up no longer belongs up: its item is gone (a marker's once it's done) or has a new time."""
         if entry.get("until"):
             return now >= entry["until"]
+        if entry.get("link"):  # the no-link warning: until the link is back
+            clock = self.clocks.get(entry.get("clock"))
+            return clock is None or clock.connected
         item = self.item_of(entry)
         return item is None or item.get("due") != entry.get("due")
 
