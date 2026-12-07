@@ -400,6 +400,7 @@ class LinkWarning(unittest.TestCase):
             await settle(desk)
             self.assertEqual(desk.bus.sent("Notify"), [])  # not before the wait
             link.check(T0 + warn)
+            await settle(desk)
             link.check(T0 + warn + 30)
             await settle(desk)
             (sent,) = desk.bus.sent("Notify")  # once
@@ -421,6 +422,50 @@ class LinkWarning(unittest.TestCase):
             link.check(T0 + warn + 150)
             await settle(desk)
             self.assertEqual(len(desk.bus.sent("Notify")), 2)
+        self.run_desk(steps)
+
+    def test_a_failed_pop_up_is_tried_again(self):
+        async def steps(desk, clock, link):
+            warn = desktop.LINK_WARN_MINUTES * 60
+            link.check(T0)
+            desk.bus.error = "org.freedesktop.DBus.Error.Failed"
+            link.check(T0 + warn)
+            await settle(desk)
+            self.assertEqual(desk.shown, {})
+            desk.bus.error = None
+            link.check(T0 + warn + 30)
+            await settle(desk)
+            self.assertEqual(list(desk.shown), ["link|shop"])
+            clock.connected = True  # back: the note, since the warning was up
+            link.check(T0 + warn + 60)
+            await settle(desk)
+            self.assertIn("connected again", desk.bus.sent("Notify")[-1][4])
+        self.run_desk(steps)
+
+    def test_no_back_note_when_no_warning_went_up(self):
+        async def steps(desk, clock, link):
+            warn = desktop.LINK_WARN_MINUTES * 60
+            link.check(T0)
+            desk.bus.error = "org.freedesktop.DBus.Error.Failed"
+            link.check(T0 + warn)
+            await settle(desk)
+            desk.bus.error = None
+            clock.connected = True
+            link.check(T0 + warn + 30)
+            await settle(desk)
+            self.assertEqual([b for b in desk.bus.sent("Notify") if "connected again" in b[4]], [])
+        self.run_desk(steps)
+
+    def test_a_laptop_sleep_doesnt_count(self):
+        async def steps(desk, clock, link):
+            link.check(T0, 1000)
+            link.check(T0 + 20 * 60, 1030)  # 20 min on the wall clock, 30 s awake
+            await settle(desk)
+            self.assertEqual(desk.bus.sent("Notify"), [])
+            link.check(T0 + 35 * 60, 1000 + desktop.LINK_WARN_MINUTES * 60)
+            await settle(desk)
+            (sent,) = desk.bus.sent("Notify")
+            self.assertIn("(15 min)", sent[4])
         self.run_desk(steps)
 
     def test_a_short_drop_says_nothing(self):

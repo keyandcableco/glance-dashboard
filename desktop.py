@@ -106,36 +106,44 @@ async def watch_link(clock, now=time.time):
     (Desk.sync) and a "back" note follows. Put up again on a new notification server run if the link is still down."""
     link = LinkWatch(clock)
     while True:
-        link.check(now())
+        link.check(now(), time.monotonic())
         await asyncio.sleep(LINK_CHECK_S)
 
 
 class LinkWatch:
-    """watch_link's state for one clock: check() is one look."""
+    """watch_link's state for one clock: check() is one look. The outage is timed on the monotonic clock (mono),
+    which stands still while the laptop sleeps, so a sleep or a step of the wall clock doesn't count as link down;
+    t, the wall time, is only for "No link since 00:28"."""
 
     def __init__(self, clock):
         self.clock = clock
-        self.down_since = None
-        self.shown_on = None  # the server run the warning went up on; None: not warned this outage
+        self.down_since = self.down_mono = None
+        self.shown_on = None  # the server run the warning was seen up on; None: not up yet this outage
 
-    def check(self, t):
-        clock = self.clock
+    def check(self, t, mono=None):
+        clock, mono = self.clock, t if mono is None else mono
+        key = f"link|{clock.name}"
         if clock.connected:
-            if self.down_since is not None and self.shown_on is not None:
-                log.info("%s: link back after %s", clock.name, span(t - self.down_since))
+            warned = self.shown_on is not None or (desk is not None and key in desk.shown)
+            if desk is not None:
+                desk.closed_by_hand.pop(key, None)
+            if self.down_mono is not None and warned:  # back after a warning that was up
+                log.info("%s: link back after %s", clock.name, span(mono - self.down_mono))
                 if desk is not None:
-                    desk.link_back(clock, t - self.down_since)
-            self.down_since, self.shown_on = None, None
+                    desk.link_back(clock, mono - self.down_mono)
+            self.down_since = self.down_mono = self.shown_on = None
             return
-        if self.down_since is None:
-            self.down_since = t
-        if t - self.down_since < LINK_WARN_MINUTES * 60 or desk is None or not desk.ready():
+        if self.down_mono is None:
+            self.down_since, self.down_mono = t, mono
+        down_s = mono - self.down_mono
+        if down_s < LINK_WARN_MINUTES * 60 or desk is None or not desk.ready():
             return
-        if self.shown_on != desk.server:  # not up yet, or its server run has gone
+        if desk.shown.get(key, {}).get("server") == desk.server or desk.closed_by_hand.get(key) == desk.server:
+            self.shown_on = desk.server  # up on this server run, or closed there by hand: it stays closed
+        else:  # not up yet (or its put failed: tried again), or its server run went
             if self.shown_on is None:
-                log.warning("%s: no link for %s; warning on the laptop", clock.name, span(t - self.down_since))
-            self.shown_on = desk.server
-            desk.link_down(clock, self.down_since, t)
+                log.warning("%s: no link for %s; warning on the laptop", clock.name, span(down_s))
+            desk.link_down(clock, self.down_since, down_s)
 
 
 def ours(notification_id):
@@ -229,6 +237,7 @@ class Desk:
         self.act = None  # (clock, item or None, action) -> the answer to show; set by glanced.make_app
         self.lock = asyncio.Lock()  # one change to the pop-ups at a time: two shows of one item make one pop-up
         self.tasks = set()
+        self.closed_by_hand = {}  # "link|<clock>" -> the server run its no-link warning was closed on by hand
         self.warned = False
         try:
             saved = json.loads(self.path.read_text())
@@ -277,12 +286,12 @@ class Desk:
         except Exception as e:
             log.warning("no pop-up for the nudge %r: %s", text, e)
 
-    def link_down(self, clock, since, now):
+    def link_down(self, clock, since, down_s):
         """The no-link warning (watch_link), up until the link is back (stale)."""
         try:
             self.spawn(self.put(f"link|{clock.name}", {"clock": clock.name, "link": since},
                                 f"{clock.name.capitalize()} clock not connected",
-                                f"No link since {at(since)} ({span(now - since)}). If it's dark, hold its side button "
+                                f"No link since {at(since)} ({span(down_s)}). If it's dark, hold its side button "
                                 "to restart it; the bridge keeps trying every 5 minutes.", [], urgent=True))
         except Exception as e:
             log.warning("no pop-up for %s's lost link: %s", clock.name, e)
@@ -440,8 +449,10 @@ class Desk:
     def closed(self, notification_id):
         key = self.find(notification_id)
         if key is not None:
-            del self.shown[key]
+            entry = self.shown.pop(key)
             self.save()
+            if entry.get("link"):  # the no-link warning closed by hand: not put up again this outage (LinkWatch)
+                self.closed_by_hand[key] = entry.get("server")
 
     def clicked(self, notification_id, action):
         key = self.find(notification_id)
