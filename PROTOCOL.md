@@ -21,7 +21,7 @@ Seen in the clock's Bluetooth service list:
 | Glance `5075f606-1e0e-11e7-93ae-92361f002671` | `5075fb2e-…` "Data" (read, write) | write = a command (below); read = the current `Settings` (seen) |
 | | `5075ffac-…` "Scene" (read, write, notify) | one byte, notified each time the screen changes (seen): the slot of the ring scene showing (2, 4, 8, 9 …), the slot of a Notify too (0 for the bridge's notices; a call in slot 103 reported 0x67), 0x86 for an appointments scene (seen in slots 1 and 7), 0x83 once while a timer ran, 0x81 for the clock's own screens (commands 35, 61, 70, 71 below, the battery screen, button presses, and briefly after some do-not-disturb and mute changes) |
 | | `5075fc78-…` "State" (read, notify) | 16 flag bits, little-endian (seen): 0x8000 while a timer runs, 0x4000 while an alarm list is stored (command 21 cleared it, writing a disabled alarm set it again), 0x1000 after the power was plugged back in (charging is a guess; the battery read 100), 0x0200 while external power is connected, 0x0010 permanent do-not-disturb, 0x0008 permanent mute. Idle it read 0x6204 with a disabled alarm stored (0x2204 with none); 0x0004 and 0x2000 aren't worked out, and night mode, in light or dark, didn't change it |
-| Nordic buttonless DFU `8e400001-f315-4f60-9fb8-838830daea50` | same UUID | firmware update; leave it alone |
+| Nordic buttonless DFU `8e400001-f315-4f60-9fb8-838830daea50` | same UUID | firmware update: writing 0x01 restarts the clock into its bootloader (`DfuTarg`, address + 1, Secure DFU `FE59`); see `glance_dfu.py` |
 
 Unplugging the clock's power, and plugging it back in, each put up a battery screen (a battery icon and the level, "100") for about 5 s (seen).
 

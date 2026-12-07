@@ -23,14 +23,25 @@ def parse(field, raw):
     return int(raw, 0)
 
 
+def fill_missing(s):
+    """Settings that lack required fields (written on other firmware, e.g. 1.4.47 after a factory reset) get
+    those fields' defaults, so the whole message can be written again; each one filled is named."""
+    for name in s.FindInitializationErrors():
+        if "." not in name:
+            setattr(s, name, pb.Settings.DESCRIPTOR.fields_by_name[name].default_value)
+            print(f"(filled the missing {name} with its default)")
+
+
 async def main(field, raw):
     async with BleakClient(DEFAULT_ADDR) as client:
         s = pb.Settings()
-        s.ParseFromString(await client.read_gatt_char(CHAR))
+        s.MergeFromString(await client.read_gatt_char(CHAR))  # no check for required fields: filled below
         print(f"{field}: {getattr(s, field)!r} -> ", end="")
         setattr(s, field, parse(field, raw))
+        fill_missing(s)
         await client.write_gatt_char(CHAR, SETTINGS + s.SerializeToString(), response=True)
-        s.ParseFromString(await client.read_gatt_char(CHAR))
+        s = pb.Settings()
+        s.MergeFromString(await client.read_gatt_char(CHAR))
         print(repr(getattr(s, field)))
 
 

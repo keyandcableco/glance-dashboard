@@ -129,7 +129,12 @@ cp config.example.toml config.toml   # then edit
    `bluetoothctl` → `power off`, `power on`, `agent on`, `default-agent`, `menu scan`, `transport le`, `back`, `scan on`.
 2. The clock shows up as `GlanceClock`. **Press the clock's button** (it shows a clock-and-phone animation),
    then **immediately** `pair <address>`. Wait too long and you get `ConnectionAttemptFailed`.
-3. Put the address in `config.toml`.
+3. **Pair with the passkey.** The clock shows a 6-digit number on its face and `bluetoothctl` asks for it
+   (its default agent, or `agent KeyboardDisplay`). A pairing without it (`agent NoInputNoOutput`, or a
+   one-line `bluetoothctl pair`) links, and the clock even reads the time, but the first command drops the
+   link, so the bridge connects and disconnects every few seconds. If that happens: `remove <address>` and
+   pair again with the passkey. Then `trust <address>`.
+4. Put the address in `config.toml`.
 
 ### Settings worth checking on a used clock
 
@@ -141,6 +146,32 @@ cp config.example.toml config.toml   # then edit
   Both are on the panel.
 - **Sound** has no volume level, and the clock's own `permanentMute` doesn't silence it: the panel's Mute
   switch is the bridge's, sending alerts without sound.
+
+### Firmware (after a factory reset)
+
+The bridge was built on firmware **1.6.7** (hardware 6.1). A factory reset (hold reset + Power, let go of
+reset, keep Power held until the LED pattern changes) wipes the pairing and settings and puts the clock back
+on its factory firmware (1.4.47 here), which refuses several screens with error 0x84. `glance_dfu.py` puts a
+firmware package back from Linux over Bluetooth, with no phone or Nordic dongle (Nordic Secure DFU through
+BlueZ and bleak). The packages are Glance's own, signed by Glance (the clock takes nothing else), in
+[Hypfer's glance-clock-assets](https://github.com/Hypfer/glance-clock-assets/tree/master/firmwares);
+1.6.7 for hardware 6.1 is `glance_firmware_full_0601029A0012008c01060007.zip`.
+
+```bash
+.venv/bin/python glance_dfu.py info glance_firmware_full_0601029A0012008c01060007.zip   # what's in it
+systemctl --user stop glanced            # the bridge holds the link; keep the clock on USB power
+.venv/bin/python glance_dfu.py flash glance_firmware_full_0601029A0012008c01060007.zip --yes
+systemctl --user start glanced
+```
+
+It asks the clock's app to restart into its bootloader (which shows up as `DfuTarg` at the clock's address
++ 1, the dots flashing), sends the SoftDevice and bootloader, then the app, each checked by CRC before it's
+kept, and the clock restarts on the new firmware. On 1.4.47 a clock that has just lost its link may need a
+short press of its button before it takes a new one. A run that stops part way can be run again: it finds
+the clock still in its bootloader and picks up where it stopped. Seen once, 1.4.47 to 1.6.7: about two
+minutes, pairing and settings kept. Settings written while on 1.4.47 may lack fields 1.6.7 requires; if the
+panel's settings then fail with "missing required fields", run `set_setting.py` once with any field (for
+example `timeFormat12 false`): it fills the missing ones with their defaults. `check` links and reads the version without writing anything.
 
 ### Run
 
@@ -270,7 +301,7 @@ The full reference, with every command, error code and setting found so far, is 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
 `textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `marker.py` started markers and the time log · `unread.py` · `nudges.py` ·
 `notes.py` · `desktop.py` desktop pop-ups · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
-`set_setting.py` · `contrib/` · `PROTOCOL.md` the protocol reference
+`set_setting.py` · `glance_dfu.py` firmware update · `contrib/` · `PROTOCOL.md` the protocol reference
 
 ## License
 
