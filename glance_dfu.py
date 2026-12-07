@@ -43,6 +43,7 @@ DFU_SERVICE = "0000fe59-0000-1000-8000-00805f9b34fb"
 CONTROL = "8ec90001-f315-4f60-9fb8-838830daea50"
 PACKET = "8ec90002-f315-4f60-9fb8-838830daea50"
 FIRMWARE_REV = "00002a26-0000-1000-8000-00805f9b34fb"
+HARDWARE_REV = "00002a27-0000-1000-8000-00805f9b34fb"
 SOFTWARE_REV = "00002a28-0000-1000-8000-00805f9b34fb"
 
 OP_CREATE, OP_PRN, OP_CRC, OP_EXECUTE, OP_SELECT = 0x01, 0x02, 0x03, 0x04, 0x06
@@ -225,7 +226,12 @@ class CrcMismatch(Exception):
 # ----- Bluetooth -----
 
 def glanced_running():
-    out = subprocess.run(["systemctl", "--user", "is-active", "glanced"], capture_output=True, text=True).stdout
+    """The bridge as the systemd user unit glanced (contrib/glanced.service). One started any other way isn't
+    seen: stop it by hand first."""
+    try:
+        out = subprocess.run(["systemctl", "--user", "is-active", "glanced"], capture_output=True, text=True).stdout
+    except OSError:  # no systemd
+        return False
     return out.strip() == "active"
 
 
@@ -278,9 +284,11 @@ async def check(addr):
     from bleak import BleakClient
     async with BleakClient(addr) as c:
         fw = (await c.read_gatt_char(FIRMWARE_REV)).decode(errors="replace")
+        hw = (await c.read_gatt_char(HARDWARE_REV)).decode(errors="replace")
         sw = (await c.read_gatt_char(SOFTWARE_REV)).decode(errors="replace")
         has = any(ch.uuid == BUTTONLESS for s in c.services for ch in s.characteristics)
-        print(f"{addr}: firmware {fw}, software id {sw}, update service {'there' if has else 'MISSING'}")
+        print(f"{addr}: hardware {hw}, firmware {fw}, software id {sw} (a package's file name starts with the"
+              f" software id of the clock it's for), update service {'there' if has else 'MISSING'}")
         print(f"packets would be {await packet_size_of(c)} B")
 
 

@@ -128,9 +128,10 @@ cp config.example.toml config.toml   # then edit
 1. **Power-cycle the adapter first.** Scans can miss the clock entirely until you do:
    `bluetoothctl` → `power off`, `power on`, `agent on`, `default-agent`, `menu scan`, `transport le`, `back`, `scan on`.
 2. The clock shows up as `GlanceClock`. **Press the clock's button** (it shows a clock-and-phone animation),
-   then **immediately** `pair <address>`. Wait too long and you get `ConnectionAttemptFailed`.
-3. **Pair with the passkey.** The clock shows a 6-digit number on its face and `bluetoothctl` asks for it
-   (its default agent, or `agent KeyboardDisplay`). A pairing without it (`agent NoInputNoOutput`, or a
+   then **immediately** `pair <address>`. Wait too long and you get `ConnectionAttemptFailed`. The clock
+   then shows a **6-digit passkey** on its face and `bluetoothctl` asks for it: type it in.
+3. **The passkey matters** (`bluetoothctl`'s default agent asks for it, as does `agent KeyboardDisplay`).
+   A pairing without it (`agent NoInputNoOutput`, or a
    one-line `bluetoothctl pair`) links, and the clock even reads the time, but the first command drops the
    link, so the bridge connects and disconnects every few seconds. If that happens: `remove <address>` and
    pair again with the passkey. Then `trust <address>`.
@@ -157,10 +158,16 @@ BlueZ and bleak). The packages are Glance's own, signed by Glance (the clock tak
 [Hypfer's glance-clock-assets](https://github.com/Hypfer/glance-clock-assets/tree/master/firmwares);
 1.6.7 for hardware 6.1 is `glance_firmware_full_0601029A0012008c01060007.zip`.
 
+The clock must be paired (with the passkey, above). Pick a package whose file name (after
+`glance_firmware_full_`) starts like the software id `check` shows for your clock: `0601029A` is hardware 6.1;
+the bootloader checks the hardware version in a package's signed init packet and refuses one for other
+hardware.
+
 ```bash
+systemctl --user stop glanced            # the bridge holds the link (one started by hand: stop it yourself)
+.venv/bin/python glance_dfu.py check     # hardware, firmware, software id; writes nothing
 .venv/bin/python glance_dfu.py info glance_firmware_full_0601029A0012008c01060007.zip   # what's in it
-systemctl --user stop glanced            # the bridge holds the link; keep the clock on USB power
-.venv/bin/python glance_dfu.py flash glance_firmware_full_0601029A0012008c01060007.zip --yes
+.venv/bin/python glance_dfu.py flash glance_firmware_full_0601029A0012008c01060007.zip --yes   # on USB power
 systemctl --user start glanced
 ```
 
@@ -171,7 +178,7 @@ short press of its button before it takes a new one. A run that stops part way c
 the clock still in its bootloader and picks up where it stopped. Seen once, 1.4.47 to 1.6.7: about two
 minutes, pairing and settings kept. Settings written while on 1.4.47 may lack fields 1.6.7 requires; if the
 panel's settings then fail with "missing required fields", run `set_setting.py` once with any field (for
-example `timeFormat12 false`): it fills the missing ones with their defaults. `check` links and reads the version without writing anything.
+example `timeFormat12 false`): it fills the missing ones with their defaults.
 
 ### Run
 
