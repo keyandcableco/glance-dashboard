@@ -5,11 +5,17 @@ read-locked, and if it isn't, backs up its whole flash. It never erases, unlocks
 flag adds that (see the top of the script). Use it on the idle family clock first, never the shop clock.
 
 ## Not verified: confirm before wiring
-- Every header below comes from the FCC sample board, silkscreen "glance 2017.03.01 v5.3"
-  (FCC ID 2ANVM-GCUS, internal photos at fccid.io). Our clocks report **hardware 6.1**. The header may be
-  gone, moved, renamed or in a different pin order on 6.1. Photograph your board before anything else.
-- XP1's labels were read off a ~600 px photo: SWDIO, SWDCLK, RESET, GND, Vdds. Pin order, pitch
-  (2.54 mm? 1.27 mm?) and whether the holes are open or filled are unknown.
+- Another owner opened a **v6.1** board ("glance 2018.04.13 v6.1") and photographed it:
+  github.com/LORDSn1per/OpenGlance-Clock, README "Inside the Glance Clock" (docs/images/nrf52832-swd.jpg,
+  board-back-headers.jpg). On that board XP1 is five open through-holes next to the nRF52832, labeled
+  SWDIO, SWDCLK, RESET, GND, Vdds, with the "1" mark at the Vdds end (back side: XJT_5 = SWDIO down to
+  XJT_1 = Vdds). Pitch looks like 2.54 mm. All read off photos of someone else's clock: check yours, and
+  check GND with the meter (continuity to the battery's black wire) before trusting the order.
+- Their chip is marked N52832 QFAAE1: build code E1, older than G0, so no hardened APPROTECT on that one.
+- XP7 on v6.1 reads NC, NC, MSEL, GCK, SPI_CLK, LTH, SPI_MOSI, GND, CS_CMD (v5.3 had ALARM and DOUT);
+  XP2 "Flash" reads CS, MISO, CLK, MOSI, GND, Vdds. The LED drivers are three DM164s.
+- XP1 can be reached from the back of the board, just above the hands' movement, so the front (fabric and
+  hands) needn't come off.
 - Vdds is assumed to be the chip's 3.3 V rail. Measure it (step 3) before the probe goes on.
 - Neither a Pico nor the Debug Probe has a **VREF pin**: both drive fixed 3.3 V signals (Adafruit's
   Debug Probe page: "Nominal I/O voltage: 3.3V"). A bare Pico's GP2 and GP3 have no series resistors;
