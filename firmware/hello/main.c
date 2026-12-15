@@ -6,6 +6,10 @@
  * - Once a second: VDD, AIN0 (P0.02) and AIN2 (P0.04, likely the battery through a divider) on the SAADC,
  *   with stock's gains (1/6 for VDD and AIN2, 1/4 for AIN0) against the internal 0.6 V reference, and
  *   the P0 input levels (P0.11/P0.12: likely the charger's CHG and PG, pulled up as stock does).
+ * - The external SPI flash (SPIM1: SCK P0.07, MOSI P0.08, MISO P0.06, CS P0.05, 8 MHz, mode 0, as stock):
+ *   its JEDEC ID at start, and on request any range of it into a RAM buffer. The request is a mailbox in
+ *   the status block that glance_flash.py extdump writes over SWD. Only read commands are ever sent:
+ *   0xAB (release from deep power-down), 0x9F (JEDEC ID) and 0x03 (read). Nothing writes the chip.
  * - A status block at the start of RAM (0x20000000) that glance_flash.py peek reads over SWD:
  *   magic "HELO", version, ms since start (SysTick on HFINT), beeps, reset reason, watchdog seen, and
  *   from version 3 the RTC ticks, LFCLK status, crystal start time, button presses and the readings.
@@ -51,6 +55,9 @@
 #define P0_OUTCLR           REG(0x5000050C)
 #define P0_PIN_CNF(n)       REG(0x50000700 + 4 * (n))
 #define P0_IN               REG(0x50000510)
+/* SPIM1 */
+#define SPIM1               0x40004000
+#define SPIM1_REG(off)      REG(SPIM1 + (off))
 /* PWM0 */
 #define PWM0                0x4001C000
 #define PWM0_TASKS_STOP     REG(PWM0 + 0x004)
@@ -90,12 +97,16 @@
 #define PIN_BUTTON  25             /* side button, active low; stock: input, no pull (external pull-up) */
 #define PIN_CHG     11             /* likely the charger's status lines; stock: input with pull-up */
 #define PIN_PG      12
+#define PIN_XF_SCK  7              /* external flash on SPIM1, pins from stock 1.6.7 */
+#define PIN_XF_MOSI 8
+#define PIN_XF_MISO 6
+#define PIN_XF_CS   5
 #define PIN_CNF_INPUT 0u           /* DIR input, input buffer connected, no pull */
 #define PIN_CNF_INPUT_PULLUP 0xCu  /* DIR input, input buffer connected, pull-up */
 
 #define CPU_HZ 64000000u           /* HFINT; SysTick runs on the processor clock */
 
-#define VERSION 3
+#define VERSION 4
 
 struct status {
     uint32_t magic;                /* 'H','E','L','O' in memory order: 0x4F4C4548 */
@@ -115,6 +126,14 @@ struct status {
     volatile uint32_t ain0_mv;     /* P0.02, at the pin */
     volatile uint32_t ain2_mv;     /* P0.04, at the pin */
     volatile uint32_t readings;    /* how many times the readings were taken (once a second) */
+    /* version 4: external flash */
+    uint32_t xf_jedec;             /* manufacturer << 16 | type << 8 | capacity; 0 = not read */
+    volatile uint32_t xf_addr;     /* request: start address, written by the host */
+    volatile uint32_t xf_len;      /* request: length, at most xf_buf_size */
+    volatile uint32_t xf_seq_req;  /* the host bumps this after writing addr and len */
+    volatile uint32_t xf_seq_done; /* the firmware copies seq_req here when the buffer holds the data */
+    uint32_t xf_buf;               /* the buffer's address */
+    uint32_t xf_buf_size;
 };
 
 /* Placed first in RAM by the linker script (section .status). */
@@ -207,6 +226,100 @@ static void beep(uint32_t ms)
     P0_OUTCLR = 1u << PIN_SPEAKER;
     P0_OUTCLR = 1u << PIN_AMP_EN;
     status.beeps++;
+}
+
+/* --- external SPI flash (read only) --------------------------------------------------------------- */
+#define XF_BUF_SIZE 16384
+static uint8_t xf_buf[XF_BUF_SIZE] __attribute__((aligned(4)));
+static uint8_t xf_cmd[4] __attribute__((aligned(4)));
+
+/* One SPIM1 transfer: tx_len bytes out of xf_cmd (then ORC), rx_len bytes into rx. Bounded wait.
+ * Returns 0 if it ended, -1 on a timeout (then the SPIM is stopped before anything else uses it). */
+static int spim1_xfer(uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
+{
+    SPIM1_REG(0x544) = (uint32_t)xf_cmd;       /* TXD.PTR */
+    SPIM1_REG(0x548) = tx_len;                 /* TXD.MAXCNT */
+    SPIM1_REG(0x534) = (uint32_t)rx;           /* RXD.PTR */
+    SPIM1_REG(0x538) = rx_len;                 /* RXD.MAXCNT */
+    SPIM1_REG(0x118) = 0;                      /* EVENTS_END */
+    SPIM1_REG(0x010) = 1;                      /* TASKS_START */
+    uint32_t start = status.ms;
+    while (!SPIM1_REG(0x118) && status.ms - start < 10)
+        wdt_feed();
+    if (!SPIM1_REG(0x118)) {
+        SPIM1_REG(0x104) = 0;                  /* EVENTS_STOPPED */
+        SPIM1_REG(0x014) = 1;                  /* TASKS_STOP */
+        start = status.ms;
+        while (!SPIM1_REG(0x104) && status.ms - start < 10)
+            wdt_feed();
+        return -1;
+    }
+    SPIM1_REG(0x118) = 0;
+    return 0;
+}
+
+static void xf_init(void)
+{
+    P0_OUTSET = 1u << PIN_XF_CS;
+    P0_PIN_CNF(PIN_XF_CS) = PIN_CNF_OUTPUT;
+    P0_OUTCLR = (1u << PIN_XF_SCK) | (1u << PIN_XF_MOSI);
+    P0_PIN_CNF(PIN_XF_SCK) = 1u;               /* output, input buffer connected (as nrfx sets SCK) */
+    P0_PIN_CNF(PIN_XF_MOSI) = PIN_CNF_OUTPUT;
+    P0_PIN_CNF(PIN_XF_MISO) = PIN_CNF_INPUT;
+    SPIM1_REG(0x508) = PIN_XF_SCK;             /* PSEL.SCK */
+    SPIM1_REG(0x50C) = PIN_XF_MOSI;            /* PSEL.MOSI */
+    SPIM1_REG(0x510) = PIN_XF_MISO;            /* PSEL.MISO */
+    SPIM1_REG(0x524) = 0x80000000u;            /* FREQUENCY 8 Mbps */
+    SPIM1_REG(0x554) = 0;                      /* CONFIG: MSB first, mode 0 */
+    SPIM1_REG(0x5C0) = 0xFF;                   /* ORC: what goes out while only receiving */
+    SPIM1_REG(0x500) = 7;                      /* ENABLE SPIM */
+
+    static uint8_t id[4] __attribute__((aligned(4)));
+    xf_cmd[0] = 0xAB;                          /* release from deep power-down (stock may leave it there) */
+    P0_OUTCLR = 1u << PIN_XF_CS;
+    spim1_xfer(1, id, 0);
+    P0_OUTSET = 1u << PIN_XF_CS;
+    wait_ms(2);
+    xf_cmd[0] = 0x9F;                          /* JEDEC ID: 3 bytes after the command byte */
+    P0_OUTCLR = 1u << PIN_XF_CS;
+    spim1_xfer(1, id, 4);
+    P0_OUTSET = 1u << PIN_XF_CS;
+    status.xf_jedec = (uint32_t)id[1] << 16 | (uint32_t)id[2] << 8 | id[3];
+    status.xf_buf = (uint32_t)xf_buf;
+    status.xf_buf_size = XF_BUF_SIZE;
+}
+
+/* Serve a pending request: READ (0x03, 24-bit address) into xf_buf, 128 bytes per SPIM transfer
+ * (the nRF52832's MAXCNT is 8 bits), CS held low across them. */
+static uint32_t xf_refused_seq = 0xFFFFFFFFu;
+
+static void xf_serve(void)
+{
+    uint32_t seq = status.xf_seq_req;
+    if (seq == status.xf_seq_done || seq == xf_refused_seq)
+        return;
+    uint32_t addr = status.xf_addr, len = status.xf_len;
+    if (len > XF_BUF_SIZE || addr > 0xFFFFFF || len % 128 != 0) {
+        xf_refused_seq = seq;
+        status.xf_seq_done = seq | 0x80000000u;   /* refused */
+        return;
+    }
+    int bad = 0;
+    xf_cmd[0] = 0x03;
+    xf_cmd[1] = addr >> 16;
+    xf_cmd[2] = addr >> 8;
+    xf_cmd[3] = addr;
+    P0_OUTCLR = 1u << PIN_XF_CS;
+    bad |= spim1_xfer(4, xf_buf, 0);
+    for (uint32_t off = 0; off < len && !bad; off += 128)
+        bad |= spim1_xfer(0, xf_buf + off, 128);
+    P0_OUTSET = 1u << PIN_XF_CS;
+    if (bad) {
+        xf_refused_seq = seq;
+        status.xf_seq_done = seq | 0x80000000u;   /* a transfer timed out: the buffer isn't valid */
+        return;
+    }
+    status.xf_seq_done = seq;
 }
 
 /* --- timekeeping -------------------------------------------------------------------------------- */
@@ -338,6 +451,7 @@ int main(void)
     lfclk_start();
     rtc_last = RTC1_COUNTER;
     saadc_init();
+    xf_init();
 
     wait_ms(500);
     sound_power_on();
@@ -351,6 +465,7 @@ int main(void)
     int held = 0;                              /* the press already counted */
     while (1) {
         rtc_update();
+        xf_serve();
         if (status.ms >= next_reading) {
             take_readings();
             next_reading += 1000;

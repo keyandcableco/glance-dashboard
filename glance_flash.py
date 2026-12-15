@@ -253,6 +253,10 @@ def describe_status(first, second, dt, say=print):
             % (vdd, ain0, ain2, readings))
         say("P0.11 (CHG?) %s, P0.12 (PG?) %s, P0.29 %s; P0 IN 0x%08X" % tuple(
             ["high" if p0_in >> b & 1 else "LOW" for b in (11, 12, 29)] + [p0_in]))
+    if version >= 4 and len(second) > XF_JEDEC:
+        j = second[XF_JEDEC]
+        size = xf_size(j)
+        say("external flash JEDEC ID 0x%06X%s" % (j, ", %d KB" % (size // 1024) if size else ", size not in the ID: extdump measures it"))
     return ms1 != ms0
 
 
@@ -261,16 +265,117 @@ def peek(khz, say=print, wait=2.0):
     chip = swd.Chip(swd.ReadOnlyLink(probe))
     try:
         chip.attach()
-        first = chip.read_words(RAM, 16)
+        first = chip.read_words(RAM, 23)
         t0 = time.monotonic()
         time.sleep(wait)
-        second = chip.read_words(RAM, 16)
+        second = chip.read_words(RAM, 23)
         dt = time.monotonic() - t0
     finally:
         chip.detach()
         probe.disconnect()
         probe.close()
     return describe_status(first, second, dt, say)
+
+
+# --- the external SPI flash (hello v4 reads it; we only read RAM and write its request mailbox) ----
+XF_JEDEC, XF_ADDR, XF_LEN, XF_SEQ_REQ, XF_SEQ_DONE, XF_BUF, XF_BUF_SIZE = range(16, 23)
+XF_SIZES = [1 << n for n in range(19, 24)]   # 512 KB .. 8 MB tried for the wrap
+XF_MAX = 1 << 24                             # 16 MB: all a 24-bit READ reaches
+
+
+def xf_size(jedec):
+    """Bytes, from the JEDEC capacity byte (2^n for the usual SPI NOR makers); None if implausible."""
+    if jedec in (0, 0xFFFFFF):
+        return None
+    cap = jedec & 0xFF
+    return 1 << cap if 16 <= cap <= 24 else None     # 64 KB .. 16 MB (24-bit addressing)
+
+
+def extdump(khz, out=swd.DEFAULT_OUT, say=print):
+    """Read the external flash twice through hello v4 and save it with SHA256SUMS. Returns the folder."""
+    facts = read_only_check(khz)
+    check_chip(facts)
+    from pyocd.core.helpers import ConnectHelper
+    options = {"target_override": "nrf52832", "auto_unlock": False, "frequency": khz * 1000,
+               "connect_mode": "attach", "no_config": True, "config_file": None}
+    session = ConnectHelper.session_with_chosen_probe(blocking=False, unique_id=facts["probe_id"],
+                                                      options=options)
+    if session is None:
+        raise Refused("the probe %s is gone" % facts["probe_id"])
+    with session:
+        t = session.target
+        if t.is_locked():
+            raise Refused("pyOCD sees the chip locked: stopping")
+        words = t.read_memory_block32(RAM, 23)
+        if words[0] != HELLO_MAGIC or words[1] < 4:
+            raise Refused("the clock isn't running hello v4 or later (magic 0x%08X, version %d)"
+                          % (words[0], words[1]))
+        jedec, buf, buf_size = words[XF_JEDEC], words[XF_BUF], words[XF_BUF_SIZE]
+        if jedec >> 16 in (0x00, 0xFF):
+            raise Refused("external flash JEDEC ID 0x%06X has no maker byte: not answering?" % jedec)
+        if not (RAM <= buf and buf + buf_size <= RAM_END):
+            raise Refused("buffer 0x%08X+%d isn't in RAM" % (buf, buf_size))
+        seq = t.read32(RAM + 4 * XF_SEQ_REQ)
+
+        def read_chunk(addr):
+            nonlocal seq
+            seq = (seq + 1) & 0x7FFFFFFF
+            t.write32(RAM + 4 * XF_ADDR, addr)
+            t.write32(RAM + 4 * XF_LEN, buf_size)
+            t.write32(RAM + 4 * XF_SEQ_REQ, seq)
+            t0 = time.monotonic()
+            while True:
+                done = t.read32(RAM + 4 * XF_SEQ_DONE)
+                if done == seq:
+                    return bytes(t.read_memory_block8(buf, buf_size))
+                if done == seq | 0x80000000:
+                    raise Refused("the firmware refused or timed out on the read at 0x%06X" % addr)
+                if time.monotonic() - t0 > 2:
+                    raise Refused("no answer from the firmware for the read at 0x%06X" % addr)
+
+        # The size, measured: a read past the end wraps to address 0 (24-bit addresses, upper bits
+        # ignored), so the first power of two whose chunks read back like the start is the size.
+        # (The JEDEC capacity byte isn't 2^n for every maker: Adesto's 1F 86 01 isn't.)
+        start = read_chunk(0) + read_chunk(buf_size)
+        if start.count(0xFF) == len(start):
+            raise Refused("the first %d KB are blank: can't measure the size by wrap-around" % (len(start) // 1024))
+        size = XF_MAX
+        for p in XF_SIZES:
+            if read_chunk(p) + read_chunk(p + buf_size) == start:
+                size = p
+                break
+        guess = xf_size(jedec)
+        say("external flash: JEDEC ID %02X %02X %02X, %d KB by wrap-around%s"
+            % (jedec >> 16, jedec >> 8 & 0xFF, jedec & 0xFF, size // 1024,
+               "" if guess is None else " (the ID's capacity byte says %d KB)" % (guess // 1024)))
+        if guess is not None and guess != size:
+            raise Refused("the wrap-around size and the ID's capacity byte disagree: nothing read")
+        passes = []
+        for n in (1, 2):
+            t0 = time.monotonic()
+            data = b"".join(read_chunk(a) for a in range(0, size, buf_size))
+            say("pass %d: %d bytes in %.0f s" % (n, len(data), time.monotonic() - t0))
+            passes.append(data)
+    if passes[0] != passes[1]:
+        bad = ["0x%06X" % a for a in range(0, size, 4096) if passes[0][a:a + 4096] != passes[1][a:a + 4096]]
+        raise Refused("the two reads differ in %d sector(s): %s; nothing saved" % (len(bad), ", ".join(bad[:10])))
+    data = passes[0]
+    if data.count(0xFF) == len(data) or data.count(0) == len(data):
+        raise Refused("the whole chip read as 0x%02X: MISO stuck? nothing saved" % data[0])
+    folder = swd.new_folder(Path(out), "%s-extflash" % facts["clock"])
+    (folder / "ext_flash.bin").write_bytes(data)
+    used = sum(1 for a in range(0, size, 4096) if data[a:a + 4096] != b"\xff" * 4096)
+    info = {"jedec_id": "0x%06X" % jedec, "bytes": size, "size_by": "address wrap-around", "sectors_used": used, "sectors": size // 4096,
+            "clock": facts["clock"], "ble_address": facts["ble_address"],
+            "when": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "note": "Read twice (identical) by firmware/hello v4 over SPIM1 with READ 0x03, through "
+                    "glance_flash.py extdump. Nothing was written to the external flash."}
+    (folder / "info.json").write_text(json.dumps(info, indent=2) + "\n")
+    sums = "".join("%s  %s\n" % (hashlib.sha256((folder / n).read_bytes()).hexdigest(), n)
+                   for n in ("ext_flash.bin", "info.json"))
+    (folder / "SHA256SUMS").write_text(sums)
+    say("identical twice; %d of %d sectors used; saved in %s" % (used, size // 4096, folder))
+    return folder
 
 
 # --- main --------------------------------------------------------------------------------------------
@@ -287,10 +392,19 @@ def main(argv=None):
     r.add_argument("backup", type=Path)
     r.add_argument("--yes", action="store_true", help="really erase and write")
     sub.add_parser("peek", help="read the hello firmware's status block (read-only)")
+    x = sub.add_parser("extdump", help="back up the external SPI flash through hello v4 (reads it twice)")
+    x.add_argument("--out", type=Path, default=swd.DEFAULT_OUT)
     args = parser.parse_args(argv)
 
     if args.cmd == "peek":
         return 0 if peek(args.khz) else 2
+    if args.cmd == "extdump":
+        try:
+            extdump(args.khz, args.out)
+        except Refused as exc:
+            print("Refused: %s" % exc)
+            return 2
+        return 0
 
     from intelhex import IntelHex
     try:

@@ -139,5 +139,13 @@ class ImageGate(unittest.TestCase):
         gf.check_image(IntelHex(str(path)))
 
 
+class ExternalFlashSize(unittest.TestCase):
+    def test_sizes(self):
+        self.assertEqual(gf.xf_size(0xEF4016), 4 * 1024 * 1024)     # a W25Q32
+        self.assertEqual(gf.xf_size(0xC22018), 16 * 1024 * 1024)
+        for bad in (0, 0xFFFFFF, 0xEF4019, 0xEF400F):
+            self.assertIsNone(gf.xf_size(bad))
+
+
 if __name__ == "__main__":
     unittest.main()
