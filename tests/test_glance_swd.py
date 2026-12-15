@@ -161,8 +161,11 @@ class Guard(unittest.TestCase):
         code = "\n".join(l.split("#")[0] for l in src.splitlines())
         code = re.sub(r'"""[\s\S]*?"""', "", code)
         for word in ("assert_reset", "mass_erase", "ERASEALL", "write_memory", "write_ap_multiple",
-                     "nrf52_recover", "ConnectHelper", "Session(", "_probe.reset", "target_nRF52"):
+                     "nrf52_recover", "ConnectHelper", "_probe.reset", "target_nRF52", "auto_unlock=True"):
             self.assertNotIn(word, code)
+        # The only Session is pyOCD's options-only one: no probe, so no board or target is built.
+        sessions = re.findall(r"Session\([^)]*\)", code)
+        self.assertEqual(sessions, ["Session(None, auto_unlock=False, config_file=None, no_config=True)"])
 
     def test_no_command_or_flag_that_writes(self):
         for argv in (["erase"], ["recover"], ["unlock"], ["write"], ["check", "--recover"],
