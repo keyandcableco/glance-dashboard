@@ -21,6 +21,7 @@
 #include <zephyr/app_version.h>
 #include <zephyr/init.h>
 #include <nrfx.h>
+#include "display.h"
 
 /* --- boot record: survives a reset (not a power loss), so the next boot can tell how far the last
  * one got. RESETREAS is read at the earliest init, before anything else can clear it. */
@@ -308,6 +309,12 @@ int main(void)
 			printk("image %s\n", was ? "already confirmed" : "NOT confirmed");
 		}
 	}
+
+	/* LED bus: blanked, then driven by hand over SWD through the probe mailbox (display.c). */
+	int derr = display_init();
+
+	printk("display: blanked (%d), probe mailbox at %p\n", derr, display_probe_mailbox());
+	display_probe_start();
 
 	rec.stage = 7;
 	for (;;) {
