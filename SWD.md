@@ -76,6 +76,30 @@ connected and plugged in, that 3.3 V goes into the chip through its pins and can
 - Run the clock on its battery with its charger unplugged if the battery holds; that also keeps the
   charger's ground out of it.
 
+### Or an OM-84 MIDI-out rev A board as the probe (not built yet)
+Greg has five spare rev A boards (RP2350B, ~/OM84_MIDIOUT, commit 419bb58; passed bring-up 2026-10-15).
+Its only free, unloaded GPIOs on reachable pads are the solder jumpers: CH0 (JP3, GPIO35) and CH1 (JP4,
+GPIO36), each an open 2-pad jumper with the GPIO on the left pad and GND on the right, nothing else on
+the net. J10 is the RP2350's own SWD port, not usable as a probe.
+
+![OM-84 rev A, probe pads lettered](docs/swd/om84-probe-pins.png)
+
+| OM-84 rev A pad | Signal | Glance XP1 hole (from the back) |
+|---|---|---|
+| CH0 left (GPIO35) | SWCLK | 4 SWDCLK |
+| CH1 left (GPIO36) | SWDIO | 5 SWDIO |
+| CH0 right (GND) | GND | 2 GND |
+
+CH0 and CH1 must stay open. Power the OM-84 board from its USB-C only (nothing on J8).
+
+The stock debugprobe file won't do: it uses GP2/GP3 on an RP2350A. A build of debugprobe v2.3.1 for it
+needs a new board config (SWCLK 35, SWDIO 36, no reset pin, no UART bridge, LED on GPIO33, a USB name
+that still says CMSIS-DAP so the udev rule and pyOCD find it), `pio_set_gpio_base(pio0, 16)` in
+`probe_init()` because a PIO only reaches GPIO 16-47 that way, and its CMakeLists taught to build for
+`om84_midiout` (the board header in ~/OM84_MIDIOUT/firmware/boards, which makes it an RP2350B). The two
+pins being next to each other keeps debugprobe's one consecutive-pins call working as is. Before the
+Glance, check the new probe on a second OM-84 board through its J10 (pyOCD reads its ID, nothing written).
+
 ## Steps
 1. Open the family clock (not the shop clock). Done 2026-12-15.
 2. Find XP1 on the back, right beside the movement (board map above). Check GND first: meter on
