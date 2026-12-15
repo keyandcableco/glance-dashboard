@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Write our own firmware onto the family Glance Clock's nRF52832 over SWD, or put its backup back.
+
+    ~/.venvs/glance-swd/bin/python glance_flash.py write firmware/hello/hello.hex --backup DIR --yes
+    ~/.venvs/glance-swd/bin/python glance_flash.py restore ~/glance-clock-swd/2026-12-15-family --yes
+    ~/.venvs/glance-swd/bin/python glance_flash.py peek
+
+write    erases the whole chip (flash and UICR) and writes an Intel hex image, then reads it back.
+restore  the same with a glance_swd.py dump folder: its flash.bin and uicr.bin.
+peek     reads the hello firmware's status block in RAM (read-only, through glance_swd.py).
+
+This one erases and writes, unlike glance_swd.py, which stays strictly read-only. Before anything is
+written, a read-only check (glance_swd.py's) must find:
+  - an unlocked, non-hardened nRF52832 with 512 KB of flash,
+  - the family clock (FICR Bluetooth address = config.toml's family clock); never the shop clock,
+  - the backup folder named on the command line: of this very chip, SHA256SUMS listing and matching
+    flash.bin, uicr.bin and info.json, not torn between its two reads, not blank,
+  - an image that stays inside flash and UICR, has a sane vector table, and leaves UICR.APPROTECT erased.
+Without --yes it only prints what it would do.
+
+The writing is pyOCD's nRF52832 target with auto_unlock off (it would mass-erase a locked chip on connect
+otherwise; the check above has already found it unlocked), chip erase, then all of flash and UICR
+read back and compared byte for byte. The probe is the one the check used, and the chip's FICR address
+is read again inside the writing session.
+"""
+import argparse
+import hashlib
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import glance_swd as swd
+
+FAMILY = "family"
+FLASH_END = 0x80000
+UICR, UICR_END = 0x10001000, 0x10001400
+UICR_APPROTECT = 0x10001208
+RAM, RAM_END = 0x20000000, 0x20010000
+HELLO_MAGIC = 0x4F4C4548                    # "HELO" in memory order
+WDT_RUNSTATUS, WDT_RREN, WDT_RR0 = 0x40010400, 0x40010508, 0x40010600
+WDT_RELOAD = 0x6E524635
+
+
+class Refused(Exception):
+    pass
+
+
+class WriteFailed(Exception):
+    """Something failed after the erase began: the chip may be blank."""
+
+
+# --- the gates ---------------------------------------------------------------------------------------
+def check_chip(facts):
+    """facts: glance_swd.check()'s result."""
+    if facts.get("locked"):
+        raise Refused("the chip is locked; this script never unlocks")
+    if facts.get("part") != "nRF52832" or facts.get("flash_bytes") != swd.EXPECTED_FLASH:
+        raise Refused("not an nRF52832 with 512 KB flash: %s, %s bytes"
+                      % (facts.get("part"), facts.get("flash_bytes")))
+    if facts.get("hardened_approtect"):
+        raise Refused("build code %s has the hardened APPROTECT: an erased UICR would lock it"
+                      % facts.get("build_code"))
+    if facts.get("clock") != FAMILY:
+        raise Refused("this is %s, not the family clock: refusing"
+                      % ("the %s clock" % facts["clock"] if facts.get("clock")
+                         else "an unknown chip (%s)" % facts.get("ble_address")))
+
+
+def verified_backup(folder):
+    """The folder's info.json, if its SHA256SUMS all match and it holds a whole flash; else Refused."""
+    folder = Path(folder)
+    sums = folder / "SHA256SUMS"
+    if not sums.is_file():
+        raise Refused("%s has no SHA256SUMS" % folder)
+    listed = {}
+    for line in sums.read_text().splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, name = parts[0], parts[1].lstrip("*")
+        if "/" in name or name.startswith("."):
+            raise Refused("%s lists an odd file name: %r" % (sums, name))
+        listed[name] = digest
+    for name in ("flash.bin", "uicr.bin", "info.json"):
+        if name not in listed:
+            raise Refused("%s doesn't list %s" % (sums, name))
+    for name, digest in listed.items():
+        path = folder / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise Refused("%s in %s doesn't match its SHA256SUMS" % (name, folder))
+    info = json.loads((folder / "info.json").read_text())
+    if (folder / "flash.bin").stat().st_size != swd.EXPECTED_FLASH or \
+            (folder / "uicr.bin").stat().st_size != swd.UICR_LEN:
+        raise Refused("%s doesn't hold a whole flash and UICR" % folder)
+    if info.get("unreadable", {}).get("uicr"):
+        raise Refused("%s has unreadable UICR pieces" % folder)
+    if info.get("flash_pages_changed_between_reads"):
+        raise Refused("%s: flash pages changed between the two reads (a torn backup)" % folder)
+    flash = (folder / "flash.bin").read_bytes()
+    if flash == b"\xff" * len(flash):
+        raise Refused("%s holds a blank flash" % folder)
+    return info
+
+
+def backup_of(folder, address):
+    """A verified backup that is of the chip with this Bluetooth address; else Refused."""
+    info = verified_backup(folder)
+    if info.get("ble_address") != address:
+        raise Refused("%s is a backup of %s, not this chip (%s)" % (folder, info.get("ble_address"), address))
+    return info
+
+
+def check_image(ih):
+    """ih: an IntelHex. Every byte in flash or UICR, a vector table at 0, APPROTECT left erased."""
+    for start, end in ih.segments():
+        if not (0 <= start and end <= FLASH_END) and not (UICR <= start and end <= UICR_END):
+            raise Refused("image has data at 0x%08X-0x%08X, outside flash and UICR" % (start, end))
+    words = [ih[i] | ih[i + 1] << 8 | ih[i + 2] << 16 | ih[i + 3] << 24 for i in range(0, 8, 4)]
+    sp, reset = words
+    if not (RAM < sp <= RAM_END and sp % 8 == 0):
+        raise Refused("initial stack pointer 0x%08X is not in RAM" % sp)
+    if not (reset & 1 and reset < FLASH_END):
+        raise Refused("reset vector 0x%08X is not a Thumb address in flash" % reset)
+    present = [UICR_APPROTECT + i for i in range(4) if (UICR_APPROTECT + i) in ih.addresses()]
+    if present and any(ih[a] != 0xFF for a in range(UICR_APPROTECT, UICR_APPROTECT + 4)):
+        raise Refused("image writes UICR.APPROTECT: that would lock the chip")
+
+
+def expected_contents(ih):
+    """(flash, uicr) as the chip should read after a chip erase and writing ih."""
+    flash = ih.tobinstr(start=0, end=FLASH_END - 1)
+    uicr = ih.tobinstr(start=UICR, end=UICR_END - 1)
+    return flash, uicr
+
+
+def backup_image(folder):
+    """flash.bin at 0 and uicr.bin at UICR as an IntelHex, leaving out erased (all 0xFF) pages."""
+    from intelhex import IntelHex
+    ih = IntelHex()
+    flash = (Path(folder) / "flash.bin").read_bytes()
+    for page in range(0, len(flash), 4096):
+        chunk = flash[page:page + 4096]
+        if chunk != b"\xff" * len(chunk):
+            ih.frombytes(chunk, offset=page)
+    ih.frombytes((Path(folder) / "uicr.bin").read_bytes(), offset=UICR)
+    return ih
+
+
+# --- the probe ---------------------------------------------------------------------------------------
+def read_only_check(khz):
+    probe = swd.open_probe(khz)
+    chip = swd.Chip(swd.ReadOnlyLink(probe))
+    try:
+        chip.attach()
+        facts = swd.check(chip)
+        facts["probe_id"] = probe.unique_id
+        return facts
+    finally:
+        chip.detach()
+        probe.disconnect()
+        probe.close()
+
+
+def feed_watchdog(target):
+    """Reload every enabled watchdog request register, if the watchdog runs. The stock firmware starts
+    it with about 0.6 s; only a pin or power-on reset stops it (a soft reset doesn't: seen 2026-12-15).
+    It pauses while the core is halted, so feeding it before each flash-algorithm call is enough."""
+    if target.read32(WDT_RUNSTATUS) & 1:
+        enabled = target.read32(WDT_RREN)
+        for i in range(8):
+            if enabled >> i & 1:
+                target.write32(WDT_RR0 + 4 * i, WDT_RELOAD)
+
+
+def program(hex_path, expected, facts, khz, say=print):
+    """Chip erase, write, read the whole flash and UICR back, reset. expected = (flash, uicr) bytes.
+    Returns the list of mismatches (empty = good); on a mismatch the core is left halted."""
+    from pyocd.core.helpers import ConnectHelper
+    from pyocd.flash.file_programmer import FileProgrammer
+    options = {"target_override": "nrf52832", "auto_unlock": False, "frequency": khz * 1000,
+               "connect_mode": "halt", "no_config": True, "config_file": None,
+               "resume_on_disconnect": False}
+    session = ConnectHelper.session_with_chosen_probe(blocking=False, unique_id=facts["probe_id"],
+                                                      options=options)
+    if session is None:
+        raise Refused("the probe %s is gone" % facts["probe_id"])
+    with session:
+        target = session.target
+        if target.is_locked():                  # cannot happen after the check, but never write blind
+            raise Refused("pyOCD sees the chip locked: stopping")
+        address = swd.ble_address(target.read32(swd.FICR + swd.FICR_DEVICEADDR0),
+                                  target.read32(swd.FICR + swd.FICR_DEVICEADDR1))
+        if address != facts["ble_address"]:
+            raise Refused("the chip now answers as %s, not %s: stopping" % (address, facts["ble_address"]))
+        # Reset and halt at the reset vector first: the stock firmware's interrupts would otherwise run
+        # during pyOCD's flash algorithm and overwrite it in RAM (flash init timed out, 2026-12-15).
+        # A soft reset clears the peripherals and interrupts but not the watchdog, hence fed_call below.
+        target.reset_and_halt()
+        t0 = time.monotonic()
+        from pyocd.flash.flash import Flash
+        original = Flash._call_function
+
+        def fed_call(self, *args, **kwargs):  # every flash-algorithm run starts with a fed watchdog
+            feed_watchdog(self.target)
+            return original(self, *args, **kwargs)
+
+        Flash._call_function = fed_call
+        try:
+            FileProgrammer(session, chip_erase="chip", smart_flash=False, trust_crc=False).program(str(hex_path))
+            say("written in %.0f s; reading all of flash and UICR back" % (time.monotonic() - t0))
+            flash = bytes(target.read_memory_block8(0, FLASH_END))
+            uicr = bytes(target.read_memory_block8(UICR, UICR_END - UICR))
+        except Exception as exc:
+            raise WriteFailed("%s: %s" % (exc.__class__.__name__, exc)) from exc
+        finally:
+            Flash._call_function = original
+        bad = ["flash page 0x%05X" % p for p in range(0, FLASH_END, 4096)
+               if flash[p:p + 4096] != expected[0][p:p + 4096]]
+        bad += ["UICR word 0x%08X reads 0x%08X" % (UICR + o, int.from_bytes(uicr[o:o + 4], "little"))
+                for o in range(0, len(uicr), 4) if uicr[o:o + 4] != expected[1][o:o + 4]]
+        if not bad:
+            target.reset()
+        return bad
+
+
+def peek(khz, say=print):
+    probe = swd.open_probe(khz)
+    chip = swd.Chip(swd.ReadOnlyLink(probe))
+    try:
+        chip.attach()
+        reads = []
+        for _ in range(2):
+            reads.append(chip.read_words(RAM, 6))
+            time.sleep(1)
+    finally:
+        chip.detach()
+        probe.disconnect()
+        probe.close()
+    (magic, version, ms0, beeps, resetreas, wdt), second = reads
+    if magic != HELLO_MAGIC:
+        say("No hello firmware status block at 0x%08X (first word 0x%08X)." % (RAM, magic))
+        return False
+    ms1 = second[2]
+    say("hello v%d: up %.1f s, %d beeps, reset reason 0x%X, watchdog %s"
+        % (version, ms1 / 1000, second[3], resetreas, "was running (fed)" if wdt else "off"))
+    say("running: the counter moved %d ms in about 1 s" % (ms1 - ms0) if ms1 != ms0
+        else "STOPPED: the counter didn't move in 1 s")
+    return ms1 != ms0
+
+
+# --- main --------------------------------------------------------------------------------------------
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Erase and write the family Glance Clock's nRF52832.")
+    parser.add_argument("--khz", type=int, default=1000, help="SWD clock, default 1000 kHz")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("write", help="erase the chip and write an Intel hex image")
+    w.add_argument("image", type=Path)
+    w.add_argument("--backup", type=Path, required=True,
+                   help="this chip's stock backup folder (glance_swd.py dump), checked before erasing")
+    w.add_argument("--yes", action="store_true", help="really erase and write")
+    r = sub.add_parser("restore", help="erase the chip and write a glance_swd.py backup back")
+    r.add_argument("backup", type=Path)
+    r.add_argument("--yes", action="store_true", help="really erase and write")
+    sub.add_parser("peek", help="read the hello firmware's status block (read-only)")
+    args = parser.parse_args(argv)
+
+    if args.cmd == "peek":
+        return 0 if peek(args.khz) else 2
+
+    from intelhex import IntelHex
+    try:
+        if args.cmd == "write":
+            ih = IntelHex(str(args.image))
+            check_image(ih)
+            expected = expected_contents(ih)
+        else:
+            verified_backup(args.backup)
+            ih = backup_image(args.backup)
+            check_image(ih)
+            expected = ((args.backup / "flash.bin").read_bytes(), (args.backup / "uicr.bin").read_bytes())
+        facts = read_only_check(args.khz)
+        check_chip(facts)
+        backup_of(args.backup, facts["ble_address"])
+        print("Backup of this chip, checked: %s" % args.backup)
+        what = args.image if args.cmd == "write" else args.backup
+        size = sum(e - s for s, e in ih.segments())
+        print("Plan: erase the whole chip (flash and UICR), write %d bytes from %s, read it back, reset."
+              % (size, what))
+        if not args.yes:
+            print("Not written: add --yes to do it.")
+            return 1
+        with tempfile.TemporaryDirectory() as tmp:
+            hex_path = Path(tmp) / "image.hex"
+            ih.write_hex_file(str(hex_path))
+            bad = program(hex_path, expected, facts, args.khz)
+    except Refused as exc:
+        print("Refused: %s" % exc)
+        return 2
+    except WriteFailed as exc:
+        print("WRITE FAILED after the erase began: %s" % exc)
+        print("The chip may be blank. Put the stock firmware back with:")
+        print("  ~/.venvs/glance-swd/bin/python glance_flash.py restore %s --yes" % args.backup)
+        return 3
+    if bad:
+        print("READ-BACK MISMATCH, left halted: %s" % ", ".join(bad[:10]))
+        print("Run it again, or restore: glance_flash.py restore %s --yes" % args.backup)
+        return 3
+    print("Written, read back identical, and reset. The clock is running the new image.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

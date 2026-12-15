@@ -25,3 +25,8 @@ __pycache__/
 upstream/
 old-experiments/
 mute-*.json
+
+# Firmware build output
+firmware/*/*.elf
+firmware/*/*.hex
+firmware/*/*.map

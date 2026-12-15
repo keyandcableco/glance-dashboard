@@ -177,3 +177,23 @@ over SWD would mean making the nRF52 run code or drive its SPI peripheral, which
 do. The safer way is a separate SPI reader (a CH341A with `flashrom -r`, or sniffing XP2 with a logic
 analyzer while the clock plays a sound), but a CH341A powers the flash from outside, which back-feeds the
 whole board. Plan it once the board photos show what's on XP2.
+
+## Writing our own firmware (glance_flash.py, family clock only)
+
+The family clock ran our test firmware `firmware/hello` from 2026-12-15 (built with `make` in that folder):
+three beeps at start, one every 30 s for 5 minutes, and a status block in RAM that `peek` reads.
+
+    ~/.venvs/glance-swd/bin/python glance_flash.py peek
+    ~/.venvs/glance-swd/bin/python glance_flash.py write firmware/hello/hello.hex --backup ~/glance-clock-swd/2026-12-15-family --yes
+    ~/.venvs/glance-swd/bin/python glance_flash.py restore ~/glance-clock-swd/2026-12-15-family --yes
+
+`restore` puts the stock 1.6.7 firmware (bootloader, app and UICR) back from the 2026-12-15 backup. A second
+copy of that backup is in `/mnt/archive-media/glance-clock-swd/`. Without `--yes` either command only checks
+and prints its plan. It refuses anything but the family clock, a locked or hardened chip, a backup of another
+chip or one whose SHA256SUMS don't match, and an image that leaves flash and UICR or writes UICR.APPROTECT.
+
+Two things the stock firmware does that matter when writing:
+- Its watchdog runs (about 0.6 s) and only a pin or power-on reset stops it; a soft reset doesn't. The
+  script feeds it before every flash-algorithm step, and our firmware must feed it too.
+- Its interrupts keep running, so the script resets and halts the chip before pyOCD's flash algorithm,
+  which they would otherwise overwrite in RAM ("flash init timed out").
