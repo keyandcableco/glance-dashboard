@@ -225,29 +225,52 @@ def program(hex_path, expected, facts, khz, say=print):
         return bad
 
 
-def peek(khz, say=print):
-    probe = swd.open_probe(khz)
-    chip = swd.Chip(swd.ReadOnlyLink(probe))
-    try:
-        chip.attach()
-        reads = []
-        for _ in range(2):
-            reads.append(chip.read_words(RAM, 6))
-            time.sleep(1)
-    finally:
-        chip.detach()
-        probe.disconnect()
-        probe.close()
-    (magic, version, ms0, beeps, resetreas, wdt), second = reads
+def describe_status(first, second, dt, say=print):
+    """first, second: the status block's words read dt seconds apart. True if the firmware is running."""
+    magic, version, ms0, beeps, resetreas, wdt = first[:6]
     if magic != HELLO_MAGIC:
         say("No hello firmware status block at 0x%08X (first word 0x%08X)." % (RAM, magic))
         return False
     ms1 = second[2]
     say("hello v%d: up %.1f s, %d beeps, reset reason 0x%X, watchdog %s"
         % (version, ms1 / 1000, second[3], resetreas, "was running (fed)" if wdt else "off"))
-    say("running: the counter moved %d ms in about 1 s" % (ms1 - ms0) if ms1 != ms0
-        else "STOPPED: the counter didn't move in 1 s")
+    say("running: the counter moved %d ms in %.1f s" % (ms1 - ms0, dt) if ms1 != ms0
+        else "STOPPED: the counter didn't move in %.1f s" % dt)
+    if version >= 3:
+        rtc0, lfstat, _, lfxo_ms = first[6:10]
+        rtc1, presses, p0_in, vdd, ain0, ain2, readings = (second[6],) + tuple(second[10:16])
+        source = {0: "RC", 1: "crystal", 2: "synthesized"}.get(lfstat & 3, "?")
+        say("32 kHz clock: %s, %s%s" % (
+            source, "running" if lfstat >> 16 & 1 else "NOT running",
+            "" if lfxo_ms == 0xFFFFFFFF else ", started in %d ms" % lfxo_ms))
+        if lfxo_ms == 0xFFFFFFFF:
+            say("  the crystal didn't start in 1 s: fell back to the RC oscillator")
+        say("RTC: %.3f s since start; moved %.3f s while the SysTick counter moved %.3f s"
+            % (rtc1 / 8, (rtc1 - rtc0) / 8, (ms1 - ms0) / 1000))
+        say("side button presses: %d (P0.25 at the last reading: %s)"
+            % (presses, "up" if p0_in >> 25 & 1 else "PRESSED"))
+        say("VDD %d mV, AIN0 (P0.02) %d mV, AIN2 (P0.04, battery divider?) %d mV; %d readings"
+            % (vdd, ain0, ain2, readings))
+        say("P0.11 (CHG?) %s, P0.12 (PG?) %s, P0.29 %s; P0 IN 0x%08X" % tuple(
+            ["high" if p0_in >> b & 1 else "LOW" for b in (11, 12, 29)] + [p0_in]))
     return ms1 != ms0
+
+
+def peek(khz, say=print, wait=2.0):
+    probe = swd.open_probe(khz)
+    chip = swd.Chip(swd.ReadOnlyLink(probe))
+    try:
+        chip.attach()
+        first = chip.read_words(RAM, 16)
+        t0 = time.monotonic()
+        time.sleep(wait)
+        second = chip.read_words(RAM, 16)
+        dt = time.monotonic() - t0
+    finally:
+        chip.detach()
+        probe.disconnect()
+        probe.close()
+    return describe_status(first, second, dt, say)
 
 
 # --- main --------------------------------------------------------------------------------------------
