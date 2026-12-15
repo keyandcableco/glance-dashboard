@@ -11,6 +11,9 @@ flag adds that (see the top of the script). Use it on the idle family clock firs
   SWDIO, SWDCLK, RESET, GND, Vdds, with the "1" mark at the Vdds end (back side: XJT_5 = SWDIO down to
   XJT_1 = Vdds). Pitch looks like 2.54 mm. All read off photos of someone else's clock: check yours, and
   check GND with the meter (continuity to the battery's black wire) before trusting the order.
+- **Our family clock, opened 2026-12-15, matches**: "glance 2018.04.13 v6.1" on the front, and the back
+  shows XP1 and XP7 with the same labels, right beside the movement (board map below). Still read off
+  silkscreen only: confirm GND with the meter before wiring.
 - Their chip is marked N52832 QFAAE1: build code E1, older than G0, so no hardened APPROTECT on that one.
 - XP7 on v6.1 reads NC, NC, MSEL, GCK, SPI_CLK, LTH, SPI_MOSI, GND, CS_CMD (v5.3 had ALARM and DOUT);
   XP2 "Flash" reads CS, MISO, CLK, MOSI, GND, Vdds. The LED drivers are three DM164s.
@@ -20,6 +23,15 @@ flag adds that (see the top of the script). Use it on the idle family clock firs
 - Neither a Pico nor the Debug Probe has a **VREF pin**: both drive fixed 3.3 V signals (Adafruit's
   Debug Probe page: "Nominal I/O voltage: 3.3V"). A bare Pico's GP2 and GP3 have no series resistors;
   the Debug Probe's protection is from memory, not checked.
+
+## Board map (family clock, back side)
+![Back of the board, XP1 and XP7 ringed](docs/swd/back-overview.jpg)
+
+Seen from the back, XP1's "1" (square pad) is the left end. Left to right: **1 Vdds, 2 GND, 3 RESET,
+4 SWDCLK, 5 SWDIO** (the XJT_1 to XJT_5 test points under each hole carry the same order). XP7 sits just
+above it, pin 1 at its right end.
+
+![XP1 and XP7 close up, each hole named](docs/swd/xp1-xp7-closeup.jpg)
 
 ## What you need
 - A Pico-style board flashed with Raspberry Pi's debugprobe firmware, from github.com/raspberrypi/debugprobe
@@ -65,11 +77,10 @@ connected and plugged in, that 3.3 V goes into the chip through its pins and can
   charger's ground out of it.
 
 ## Steps
-1. Open the family clock (not the shop clock) and photograph both sides of the board, sharp enough to read
-   the silkscreen near the nRF52 and the headers. Send the photos; a board map with XP1 ringed gets added
-   here.
-2. Find XP1 near the nRF52 (on v5.3 it's labeled SWDIO, SWDCLK, RESET, GND, Vdds). Note its pitch.
-3. Clock on. With the multimeter, Vdds to GND: expect about 3.0 to 3.6 V. **Outside 3.0 to 3.6 V, stop**:
+1. Open the family clock (not the shop clock). Done 2026-12-15.
+2. Find XP1 on the back, right beside the movement (board map above). Check GND first: meter on
+   continuity, hole 2 to the battery's black wire should beep.
+3. Clock on. With the multimeter, Vdds (hole 1) to GND (hole 2): expect about 3.0 to 3.6 V. **Outside 3.0 to 3.6 V, stop**:
    below, the probe's 3.3 V signals are too high for the chip; above, it isn't the chip's supply (maybe the
    battery rail). Either way the probe doesn't go on.
 4. Probe unplugged from the laptop: wire GND, then SWDCLK, then SWDIO. Keep wires short (under 15 cm).
