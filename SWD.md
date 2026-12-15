@@ -76,7 +76,7 @@ connected and plugged in, that 3.3 V goes into the chip through its pins and can
 - Run the clock on its battery with its charger unplugged if the battery holds; that also keeps the
   charger's ground out of it.
 
-### Or an OM-84 MIDI-out rev A board as the probe (not built yet)
+### Or an OM-84 MIDI-out rev A board as the probe
 Greg has five spare rev A boards (RP2350B, ~/OM84_MIDIOUT, commit 419bb58; passed bring-up 2026-10-15).
 Its only free, unloaded GPIOs on reachable pads are the solder jumpers: CH0 (JP3, GPIO35) and CH1 (JP4,
 GPIO36), each an open 2-pad jumper with the GPIO on the left pad and GND on the right, nothing else on
@@ -92,13 +92,30 @@ the net. J10 is the RP2350's own SWD port, not usable as a probe.
 
 CH0 and CH1 must stay open. Power the OM-84 board from its USB-C only (nothing on J8).
 
-The stock debugprobe file won't do: it uses GP2/GP3 on an RP2350A. A build of debugprobe v2.3.1 for it
-needs a new board config (SWCLK 35, SWDIO 36, no reset pin, no UART bridge, LED on GPIO33, a USB name
-that still says CMSIS-DAP so the udev rule and pyOCD find it), `pio_set_gpio_base(pio0, 16)` in
-`probe_init()` because a PIO only reaches GPIO 16-47 that way, and its CMakeLists taught to build for
-`om84_midiout` (the board header in ~/OM84_MIDIOUT/firmware/boards, which makes it an RP2350B). The two
-pins being next to each other keeps debugprobe's one consecutive-pins call working as is. Before the
-Glance, check the new probe on a second OM-84 board through its J10 (pyOCD reads its ID, nothing written).
+The stock debugprobe file won't do: it uses GP2/GP3 on an RP2350A. Built 2026-12-15:
+`~/glance-clock-swd/debugprobe-om84/build/debugprobe_on_om84.uf2` (sha256 4a124a0c...). It's debugprobe
+v2.3.1 plus `~/glance-clock-swd/debugprobe-v2.3.1-om84.patch`:
+- a board config `include/board_om84_config.h`: SWCLK 35, SWDIO 36, no reset pin, the UART bridge on
+  GPIO44/45 (unconnected on rev A), LED on GPIO33, USB name "Debugprobe on OM-84 (CMSIS-DAP)" so the udev
+  rule and pyOCD still find it;
+- `pio_set_gpio_base(pio0, 16)` at the top of `main()`, because a PIO only reaches GPIO 32-47 that way,
+  and SM0 kept for SWD there (else the UART autobaud could take it mid-session);
+- a `DEBUG_ON_OM84` CMake option. The two pins being next to each other keeps debugprobe's one
+  consecutive-pins call working as is.
+
+Rebuild:
+
+    cd ~/glance-clock-swd/debugprobe-om84/build
+    PICO_SDK_PATH=~/pico-sdk cmake .. -DPICO_BOARD=om84_midiout \
+      -DPICO_BOARD_HEADER_DIRS=~/OM84_MIDIOUT/firmware/boards -DDEBUG_ON_OM84=ON \
+      -Dpicotool_DIR=~/OM84_MIDIOUT/firmware/build/_deps/picotool
+    make -j8
+
+Flash: hold BOOTSEL, plug in USB-C, copy the .uf2 to the RP2350 drive. To give the board back to the
+OM-84, flash its own firmware the same way. After flashing, with nothing wired, check the laptop sees it:
+`~/.venvs/glance-swd/bin/pyocd list` should show "Debugprobe on OM-84 (CMSIS-DAP)" and the board's LED
+lights once USB is up. (A second OM-84's J10 is a poor test target: the RP2350 is a multidrop SWD chip that
+glance_swd.py, written for the nRF52, doesn't select.)
 
 ## Steps
 1. Open the family clock (not the shop clock). Done 2026-12-15.
