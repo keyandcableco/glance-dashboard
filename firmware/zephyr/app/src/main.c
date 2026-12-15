@@ -9,6 +9,7 @@
  *   which this app does once Bluetooth is up (otherwise MCUboot swaps the old one back).
  * - The LED display shows a first clock face (face.c); the side button turns it off and on.
  *   Set the time over Bluetooth with glance_settime.py.
+ * - The hands step to the time (hands.c), once told where they point with glance_hands.py.
  */
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>

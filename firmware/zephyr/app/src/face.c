@@ -22,7 +22,7 @@ static int64_t unix_ms_at_boot;        /* 0 = not set */
 static int16_t utc_offset_min;
 static struct k_spinlock time_lock;    /* written from the BT RX thread, read by the face */
 
-static bool local_time(uint32_t *sec_of_day)
+bool face_local_time(uint32_t *sec_of_day)
 {
 	k_spinlock_key_t key = k_spin_lock(&time_lock);
 	int64_t base = unix_ms_at_boot;
@@ -180,7 +180,7 @@ static void face_draw(void)
 {
 	uint32_t sod;
 
-	if (!local_time(&sod)) {
+	if (!face_local_time(&sod)) {
 		int g[] = {-1, -1, -2, -1, -1};
 
 		draw_text(g, ARRAY_SIZE(g));
