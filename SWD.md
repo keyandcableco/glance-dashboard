@@ -32,7 +32,10 @@ flag adds that (see the top of the script). Use it on the idle family clock firs
   `/mnt/keyandcable-files/00_KiCAD_Projects/Vintage_Restoration/pr53_project/` (`tap-pico/build/pr53_emu.uf2`
   or `display-pico/build/pr53_fw.uf2`). Either shows up as a CMSIS-DAP probe; this laptop's
   `/etc/udev/rules.d/98-openocd.rules` already lets the plugdev group (you're in it) use it, no sudo.
-- Three thin wires, or a 1x5 header if XP1 turns out to be 2.54 mm through-holes.
+- A way onto XP1's open holes: best, a 1x5 2.54 mm pin header soldered in from the back (it can stay for
+  later work); or three thin wires soldered to SWDIO, SWDCLK and GND; or, with no soldering, a 1x5 pogo-pin
+  clip or a loose header pressed in at a slight angle so it wedges. A pressed one can slip mid-read and
+  fail the dump (nothing is written, so it's only a retry).
 - A multimeter.
 - Software: already installed. pyOCD 0.47 in `~/.venvs/glance-swd` (used only as the probe driver).
 
