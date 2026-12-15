@@ -2,8 +2,9 @@
  * Resting state for pins stock never leaves floating, set at the earliest init in every image
  * for this board (MCUboot too). Why (2026-12-15): on battery, the clock lost power and RAM twice
  * about 9.5 s into an MCUboot swap (about 10 s with these pins floating); the app, which sets them
- * within a fraction of a second, runs for hours. The next update worked with this file AND USB
- * power, so which one fixed it is NOT proven yet: retest on battery. Stock at rest, and our app: P0.15 high,
+ * within a fraction of a second, runs for hours. With this file, updates then worked on USB and,
+ * again, on battery alone (0.1.6, same day; the battery had charged on USB in between, so a
+ * stronger battery may have helped too). Stock at rest, and our app: P0.15 high,
  * P0.13 high (PWM1's idle level, inverted pin), P0.10 low (speaker amp off), P0.09 low (speaker).
  * Display off until we drive it (poked live with Greg watching, 2026-12-15): P0.24 high keeps the
  * ring blocks off (low lights them), P0.26 high keeps the hour numbers off (their dimmer, active low).
