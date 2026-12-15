@@ -16,10 +16,15 @@ flag adds that (see the top of the script). Use it on the idle family clock firs
   the Debug Probe's protection is from memory, not checked.
 
 ## What you need
-- A Raspberry Pi Pico flashed with Raspberry Pi's debugprobe firmware (Greg has a Pico): from
-  github.com/raspberrypi/debugprobe releases, `debugprobe_on_pico.uf2` for a Pico (RP2040) or
-  `debugprobe_on_pico2.uf2` for a Pico 2. Hold BOOTSEL while plugging it in and copy the file to the
-  RPI-RP2 drive. Or a Raspberry Pi Debug Probe ($12 at Adafruit, product 5699, in stock 2026-12-15). Either shows up as a CMSIS-DAP probe; this laptop's
+- A Pico-style board flashed with Raspberry Pi's debugprobe firmware, from github.com/raspberrypi/debugprobe
+  releases: `debugprobe_on_pico.uf2` for an RP2040 board, `debugprobe_on_pico2.uf2` for an RP2350 one.
+  Hold BOOT (BOOTSEL) while plugging it in and copy the file to the drive that appears (RPI-RP2 or RP2350).
+  Or a Raspberry Pi Debug Probe ($12 at Adafruit, product 5699, in stock 2026-12-15).
+  Greg's: a Waveshare RP2350-Zero (Inventory G0414 is probably it), with v2.3.1's `debugprobe_on_pico2.uf2`
+  in `~/glance-clock-swd/debugprobe-v2.3.1/` (sha256 98cbb993..., matching GitHub's). It's one of the PR53
+  display-sniffer boards: to put that back, its firmware is in
+  `/mnt/keyandcable-files/00_KiCAD_Projects/Vintage_Restoration/pr53_project/` (`tap-pico/build/pr53_emu.uf2`
+  or `display-pico/build/pr53_fw.uf2`). Either shows up as a CMSIS-DAP probe; this laptop's
   `/etc/udev/rules.d/98-openocd.rules` already lets the plugdev group (you're in it) use it, no sudo.
 - Three thin wires, or a 1x5 header if XP1 turns out to be 2.54 mm through-holes.
 - A multimeter.
@@ -36,8 +41,9 @@ Only three wires. The probe's 3-pin "D" port (JST SH): **SC**, **GND**, **SD**.
 | (none) | RESET | **Leave unconnected.** The script never resets the chip. |
 | (none) | Vdds | **Leave unconnected.** Only the multimeter touches it. |
 
-With a Pico running debugprobe instead (debugprobe v2.3.1, `include/board_pico_config.h`): **GP2 = SWCLK,
-GP3 = SWDIO**, any GND pin. GP1 is its reset line: leave it unconnected. Never wire the Pico's 3V3 or VBUS
+With a Pico or RP2350-Zero running debugprobe instead (debugprobe v2.3.1, `include/board_pico_config.h`,
+used by both the Pico and Pico 2 builds): **GP2 = SWCLK, GP3 = SWDIO**, any GND pin. On the RP2350-Zero
+find GP2 and GP3 by the board's silkscreen. GP1 is its reset line: leave it unconnected. Never wire the Pico's 3V3 or VBUS
 to the clock. Its USB name is "Debugprobe on Pico (CMSIS-DAP)", which the udev rule above matches.
 
 Power: **the clock powers itself.** Nothing from the probe powers the clock. The probe is powered by the
