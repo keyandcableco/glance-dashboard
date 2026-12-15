@@ -5,9 +5,12 @@
  *   magic "HELO", firmware version, milliseconds since start, beeps played, reset reason, and whether
  *   the watchdog was found running (it is fed if so).
  *
- * Touches only: P0.09 (speaker, PWM0) and P0.10 (likely the speaker amp enable), both read out of the
- * stock 1.6.7 firmware. Every other pin stays as reset leaves it (input, disconnected), so the LED
- * drivers stay blanked by their own pull-ups and the hands' stepper is not driven.
+ * Touches only what stock 1.6.7 switches on to play a sound (watched over SWD while it played Bells,
+ * 2026-12-15; version 1 without P0.15 and PWM1 stayed silent): P0.09 (speaker, PWM0), P0.10 (amp enable,
+ * high around each sound), P0.15 (goes high when a sound starts and stays high) and PWM1 on P0.13 (stock
+ * starts it at the first sound: inverted pin, top 1023, value 0x178). Every other pin stays as reset leaves
+ * it (input, disconnected), so the LED drivers stay blanked by their own pull-ups and the hands' stepper
+ * is not driven.
  * P0.09 and P0.10 are the NFC pins: the image sets UICR.NFCPINS to GPIO (see uicr.c).
  *
  * Timing is SysTick with the CPU spinning, never WFI: on the nRF52 the CPU clock (and SysTick with it)
@@ -44,6 +47,9 @@
 #define PWM0_SEQ_REFRESH(n) REG(PWM0 + 0x528 + 0x20 * (n))
 #define PWM0_SEQ_ENDDELAY(n) REG(PWM0 + 0x52C + 0x20 * (n))
 #define PWM0_PSEL_OUT0      REG(PWM0 + 0x560)
+/* PWM1: same register layout */
+#define PWM1                0x40021000
+#define PWM1_REG(off)       REG(PWM1 + (off))
 /* WDT */
 #define WDT_RUNSTATUS       REG(0x40010400)
 #define WDT_RREN            REG(0x40010508)
@@ -56,11 +62,13 @@
 
 #define PIN_SPEAKER 9
 #define PIN_AMP_EN  10
+#define PIN_SOUND_ON 15            /* stock sets it high when a sound starts */
+#define PIN_PWM1    13             /* stock's PWM1 output, inverted */
 #define PIN_CNF_OUTPUT 3u          /* DIR output, input buffer disconnected, no pull, S0S1 */
 
 #define CPU_HZ 64000000u           /* HFINT; SysTick runs on the processor clock */
 
-#define VERSION 1
+#define VERSION 2
 
 struct status {
     uint32_t magic;                /* 'H','E','L','O' in memory order: 0x4F4C4548 */
@@ -75,11 +83,36 @@ struct status {
 __attribute__((section(".status"))) struct status status;
 
 /* PWM: 16 MHz, top 64 = a 250 kHz carrier, as the stock firmware uses. A tone is two duty values,
- * 32 + A and 32 - A, each held 62 carrier periods (248 us): about 2.0 kHz. A = 8 keeps it quiet-ish. */
+ * 32 + A and 32 - A, each held 62 carrier periods (248 us): about 2.0 kHz. A = 16 is half of full swing. */
 #define TOP 64
-#define AMPLITUDE 8
+#define AMPLITUDE 16
 #define HOLD 62
-static uint16_t tone[2] = { TOP / 2 + AMPLITUDE, TOP / 2 - AMPLITUDE };
+static uint16_t tone[2] __attribute__((aligned(4))) = { TOP / 2 + AMPLITUDE, TOP / 2 - AMPLITUDE };
+
+/* PWM1 as stock leaves it once a sound has played: P0.13, 16 MHz, up, top 1023, one value 0x178 played
+ * once; after the sequence the PWM keeps the last value. Its pin is configured inverted (idle high). */
+static uint16_t pwm1_value[1] __attribute__((aligned(4))) = { 0x0178 };
+
+static void sound_power_on(void)
+{
+    P0_OUTSET = 1u << PIN_SOUND_ON;
+    P0_PIN_CNF(PIN_SOUND_ON) = PIN_CNF_OUTPUT;
+    P0_OUTSET = 1u << PIN_PWM1;
+    P0_PIN_CNF(PIN_PWM1) = PIN_CNF_OUTPUT;
+    PWM1_REG(0x560) = PIN_PWM1;                /* PSEL.OUT[0], connected */
+    PWM1_REG(0x500) = 1;                       /* ENABLE */
+    PWM1_REG(0x504) = 0;                       /* MODE up */
+    PWM1_REG(0x50C) = 0;                       /* PRESCALER 16 MHz */
+    PWM1_REG(0x508) = 1023;                    /* COUNTERTOP */
+    PWM1_REG(0x510) = 0;                       /* DECODER common, refresh count */
+    PWM1_REG(0x520) = (uint32_t)pwm1_value;    /* SEQ[0].PTR */
+    PWM1_REG(0x524) = 1;                       /* SEQ[0].CNT */
+    PWM1_REG(0x528) = 0;                       /* SEQ[0].REFRESH */
+    PWM1_REG(0x52C) = 0;                       /* SEQ[0].ENDDELAY */
+    PWM1_REG(0x514) = 0;                       /* LOOP off */
+    PWM1_REG(0x200) = 0;                       /* no shorts */
+    PWM1_REG(0x008) = 1;                       /* TASKS_SEQSTART[0] */
+}
 
 static void wdt_feed(void)
 {
@@ -158,6 +191,8 @@ int main(void)
     SYST_CSR = 7;                              /* processor clock, interrupt, enable */
 
     wait_ms(500);
+    sound_power_on();
+    wait_ms(100);
     for (int i = 0; i < 3; i++) {
         beep(150);
         wait_ms(150);
