@@ -1,0 +1,4 @@
+# Glance Clock, hardware 6.1: one round board with an nRF52832 QFAA
+
+config BOARD_GLANCE_CLOCK
+	select SOC_NRF52832_QFAA

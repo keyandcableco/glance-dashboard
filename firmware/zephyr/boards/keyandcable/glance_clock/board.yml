@@ -1,0 +1,6 @@
+board:
+  name: glance_clock
+  full_name: Glance Clock (hardware 6.1)
+  vendor: keyandcable
+  socs:
+  - name: nrf52832

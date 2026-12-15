@@ -30,3 +30,4 @@ mute-*.json
 firmware/*/*.elf
 firmware/*/*.hex
 firmware/*/*.map
+firmware/zephyr/build/

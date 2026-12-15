@@ -1,0 +1,129 @@
+/*
+ * Glance Clock, hardware 6.1 ("glance 2018.04.13 v6.1"): nRF52832 QFAA build E1.
+ * Pins read out of the stock 1.6.7 firmware and checked on the family clock (2026-12-15); see
+ * ~/.claude/projects/-home-gregory-glance-clock/memory/glance-hardware.md.
+ *
+ * Described here: the side button, the external SPI flash, the sound pins.
+ * Not yet: the LED bus (SPIM0 on 18/20, GCK 22, LTH 19, MSEL 23, EN_B 24), the hands' stepper
+ * (likely 14, 16, 17, 28, 30 and the IR sensor on 31), the charger lines (11, 12) and the ADC inputs.
+ */
+
+/dts-v1/;
+#include <nordic/nrf52832_qfaa.dtsi>
+#include "glance_clock-pinctrl.dtsi"
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+/ {
+	model = "Glance Clock (hardware 6.1)";
+	compatible = "keyandcable,glance-clock";
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	buttons {
+		compatible = "gpio-keys";
+
+		side_button: side_button {
+			/* active low; the board has its own pull-up (stock leaves the pin without one) */
+			gpios = <&gpio0 25 GPIO_ACTIVE_LOW>;
+			label = "Side button";
+			zephyr,code = <INPUT_KEY_0>;
+		};
+	};
+
+	/* Sound, as stock plays it (hand-checked 2026-12-15): PWM0 on P0.09 is the audio (16 MHz,
+	 * top 64, a 250 kHz carrier), P0.10 high enables the amp, P0.15 high and PWM1 on P0.13
+	 * (inverted, top 1023, value 0x178) must also be on. The app drives PWM0 and PWM1 itself. */
+	sound {
+		compatible = "gpio-leds";
+
+		amp_enable: amp_enable {
+			gpios = <&gpio0 10 GPIO_ACTIVE_HIGH>;
+			label = "Speaker amp enable (P0.10)";
+		};
+
+		sound_on: sound_on {
+			gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+			label = "Sound on (P0.15, held high by stock)";
+		};
+	};
+
+	aliases {
+		sw0 = &side_button;
+		watchdog0 = &wdt0;
+	};
+};
+
+/* P0.09 and P0.10 are the NFC pins: stock's UICR sets them as GPIOs, and so do we.
+ * P0.21 is the reset pin, as on stock (PSELRESET 0x15). */
+&uicr {
+	nfct-pins-as-gpios;
+	gpio-as-nreset;
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpiote {
+	status = "okay";
+};
+
+/* SPIM1 to the external flash: an Adesto part, JEDEC ID 1F 86 01, 2 MB (read 2026-12-15).
+ * It holds stock's sounds and pictures: backed up in ~/glance-clock-swd/2026-12-15-family-extflash. */
+&spi1 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi1_default>;
+	pinctrl-1 = <&spi1_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	ext_flash: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		jedec-id = [1f 86 01];
+		size = <DT_SIZE_M(16)>;		/* in bits: 2 MB */
+		has-dpd;			/* stock may leave it in deep power-down */
+		t-enter-dpd = <3000>;
+		t-exit-dpd = <30000>;
+
+		/* MCUboot's second slot: the first 436 KB, where stock kept sounds and pictures. Swap-using-move
+		 * needs it one 4 KB sector smaller than the first slot (0x6e000). */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			slot1_partition: partition@0 {
+				label = "image-1";
+				reg = <0x00000000 0x6d000>;
+			};
+		};
+	};
+};
+
+&flash0 {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		boot_partition: partition@0 {
+			label = "mcuboot";
+			reg = <0x00000000 0xc000>;
+		};
+		slot0_partition: partition@c000 {
+			label = "image-0";
+			reg = <0x0000c000 0x6e000>;
+		};
+		storage_partition: partition@7a000 {
+			label = "storage";
+			reg = <0x0007a000 0x6000>;
+		};
+	};
+};
