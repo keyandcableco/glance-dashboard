@@ -377,6 +377,10 @@ def open_probe(khz):
     if len(probes) > 1:
         raise SystemExit("More than one CMSIS-DAP probe is plugged in; unplug the others.")
     probe = probes[0]
+    # pyOCD's probe reads its options from a session. A Session made with no probe is only an options
+    # container: it builds no board or target, so none of pyOCD's target code (and its auto-unlock) runs.
+    from pyocd.core.session import Session
+    probe.session = Session(None, auto_unlock=False, config_file=None, no_config=True)
     probe.open()
     probe.connect(DebugProbe.Protocol.SWD)
     probe.set_clock(khz * 1000)
