@@ -231,6 +231,11 @@ static void scan_halt(void)
 	NRF_SPIM0->EVENTS_END = 0;
 }
 
+bool display_scanning(void)
+{
+	return scanning;
+}
+
 void display_set_columns(const uint8_t cols[32])
 {
 	memcpy(columns, cols, sizeof(columns));
