@@ -1,0 +1,112 @@
+# Reading a Glance Clock's chip over SWD (read-only)
+
+`glance_swd.py` connects to the clock's nRF52832 through a CMSIS-DAP probe, says whether the chip is
+read-locked, and if it isn't, backs up its whole flash. It never erases, unlocks, resets or writes, and no
+flag adds that (see the top of the script). Use it on the idle family clock first, never the shop clock.
+
+## Not verified: confirm before wiring
+- Every header below comes from the FCC sample board, silkscreen "glance 2017.03.01 v5.3"
+  (FCC ID 2ANVM-GCUS, internal photos at fccid.io). Our clocks report **hardware 6.1**. The header may be
+  gone, moved, renamed or in a different pin order on 6.1. Photograph your board before anything else.
+- XP1's labels were read off a ~600 px photo: SWDIO, SWDCLK, RESET, GND, Vdds. Pin order, pitch
+  (2.54 mm? 1.27 mm?) and whether the holes are open or filled are unknown.
+- Vdds is assumed to be the chip's 3.3 V rail. Measure it (step 3) before the probe goes on.
+- Neither a Pico nor the Debug Probe has a **VREF pin**: both drive fixed 3.3 V signals (Adafruit's
+  Debug Probe page: "Nominal I/O voltage: 3.3V"). A bare Pico's GP2 and GP3 have no series resistors;
+  the Debug Probe's protection is from memory, not checked.
+
+## What you need
+- A Raspberry Pi Pico flashed with Raspberry Pi's debugprobe firmware (Greg has a Pico): from
+  github.com/raspberrypi/debugprobe releases, `debugprobe_on_pico.uf2` for a Pico (RP2040) or
+  `debugprobe_on_pico2.uf2` for a Pico 2. Hold BOOTSEL while plugging it in and copy the file to the
+  RPI-RP2 drive. Or a Raspberry Pi Debug Probe ($12 at Adafruit, product 5699, in stock 2026-12-15). Either shows up as a CMSIS-DAP probe; this laptop's
+  `/etc/udev/rules.d/98-openocd.rules` already lets the plugdev group (you're in it) use it, no sudo.
+- Three thin wires, or a 1x5 header if XP1 turns out to be 2.54 mm through-holes.
+- A multimeter.
+- Software: already installed. pyOCD 0.47 in `~/.venvs/glance-swd` (used only as the probe driver).
+
+## Wiring
+Only three wires. The probe's 3-pin "D" port (JST SH): **SC**, **GND**, **SD**.
+
+| Probe "D" port | Clock header XP1 | Notes |
+|---|---|---|
+| SC (SWCLK) | SWDCLK | |
+| SD (SWDIO) | SWDIO | |
+| GND | GND | Connect this one first |
+| (none) | RESET | **Leave unconnected.** The script never resets the chip. |
+| (none) | Vdds | **Leave unconnected.** Only the multimeter touches it. |
+
+With a Pico running debugprobe instead (debugprobe v2.3.1, `include/board_pico_config.h`): **GP2 = SWCLK,
+GP3 = SWDIO**, any GND pin. GP1 is its reset line: leave it unconnected. Never wire the Pico's 3V3 or VBUS
+to the clock. Its USB name is "Debugprobe on Pico (CMSIS-DAP)", which the udev rule above matches.
+
+Power: **the clock powers itself.** Nothing from the probe powers the clock. The probe is powered by the
+laptop's USB.
+
+Back-feeding: the probe drives 3.3 V onto SWDIO and SWDCLK. If the clock is off while the probe is
+connected and plugged in, that 3.3 V goes into the chip through its pins and can half-power it. So:
+- Clock on first, then probe wires on. Probe wires off (or USB out) before the clock goes off.
+- Run the clock on its battery with its charger unplugged if the battery holds; that also keeps the
+  charger's ground out of it.
+
+## Steps
+1. Open the family clock (not the shop clock) and photograph both sides of the board, sharp enough to read
+   the silkscreen near the nRF52 and the headers. Send the photos; a board map with XP1 ringed gets added
+   here.
+2. Find XP1 near the nRF52 (on v5.3 it's labeled SWDIO, SWDCLK, RESET, GND, Vdds). Note its pitch.
+3. Clock on. With the multimeter, Vdds to GND: expect about 3.0 to 3.6 V. **Outside 3.0 to 3.6 V, stop**:
+   below, the probe's 3.3 V signals are too high for the chip; above, it isn't the chip's supply (maybe the
+   battery rail). Either way the probe doesn't go on.
+4. Probe unplugged from the laptop: wire GND, then SWDCLK, then SWDIO. Keep wires short (under 15 cm).
+5. Plug the probe into the laptop. glanced can keep running: SWD and Bluetooth don't share anything.
+6. Run:
+
+       cd ~/glance-clock
+       ~/.venvs/glance-swd/bin/python glance_swd.py check
+
+   It prints the debug port ID, then either **LOCKED** (APPROTECT on: nothing more can be read, and the
+   script stops there; unlocking erases the chip, which it never does) or **Unlocked** with the chip's part,
+   revision (build code), and the Bluetooth address in its FICR, named "family" or "shop" if it matches
+   config.toml.
+7. Only if unlocked:
+
+       ~/.venvs/glance-swd/bin/python glance_swd.py dump
+
+   It saves `flash.bin` (512 KB), `uicr.bin`, `ficr.bin`, `info.json` and `SHA256SUMS` to
+   `~/glance-clock-swd/<date>-<clock>/` (outside the repo: it's Glance's firmware and must not go public).
+   It reads the flash twice; pages the clock rewrote between the reads (its settings storage) are listed
+   in info.json. Takes about a minute at the default 1 MHz; `--khz 4000` is faster, `--khz 200` if the
+   wires are long or reads fail.
+8. Unplug the probe from the laptop, then take the wires off, then close the clock.
+9. Restart the clock (hold its side button, or power it off and on). The nRF52 may stay in its debug mode,
+   which draws extra current, until its next reset; this script never resets it itself.
+
+The chip keeps running the whole time: the script doesn't halt or reset it, so the clock should go on
+showing its screens. Its Bluetooth link to glanced may or may not notice.
+
+If the clock goes dark during a run, unplug the probe from the laptop first, before anything else.
+
+## If it doesn't connect
+- "No CMSIS-DAP probe found": `lsusb | grep 2e8a` should show `2e8a:000c`. Try another USB port.
+- "never acknowledged power-up" or a transfer error: SWDIO and SWDCLK swapped, a bad GND, the clock off,
+  or the header isn't SWD on hardware 6.1. Try `--khz 200`.
+- "CTRL-AP IDR ... not an nRF52": stop; it's not the chip we think.
+
+## What the answer means
+- **Unlocked**: we have a full backup before anything else is tried, and our own firmware can go on over
+  SWD later (the Glance bootloader's signing doesn't apply over SWD).
+- **Locked, build code before G0**: the older nRF52832 revisions can be unlocked without erasing by voltage
+  glitching (CVE-2020-27211). That's a project of its own; nothing here does it.
+- **Locked, build code G0 or later**: hardened APPROTECT. Any change means erasing the chip, so Glance's
+  firmware would be gone from that clock. Decide with Greg first; this script won't do it.
+
+The G0 line comes from pyOCD's nRF52 table, not from Nordic's documents: check it there before deciding.
+
+## Later, not built: the external SPI flash (header XP2)
+XP2 on v5.3: CS, MISO, CLK, MOSI, GND, Vdds, labeled "Flash" (likely the sounds and pictures). From the
+1.6.7 firmware (Poindexter, 2026-12-15, not seen on a board): the nRF52 drives it on SPIM1 at 8 MHz, mode 0,
+SCK P0.07, MOSI P0.08, MISO P0.06, CS P0.05; P0.21 is the pin reset. Reading it
+over SWD would mean making the nRF52 run code or drive its SPI peripheral, which this read-only script won't
+do. The safer way is a separate SPI reader (a CH341A with `flashrom -r`, or sniffing XP2 with a logic
+analyzer while the clock plays a sound), but a CH341A powers the flash from outside, which back-feeds the
+whole board. Plan it once the board photos show what's on XP2.
