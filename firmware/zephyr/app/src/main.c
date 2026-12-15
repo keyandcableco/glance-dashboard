@@ -269,6 +269,50 @@ static int bluetooth_start(void)
 	return adv_start_now();
 }
 
+/* Test pattern: HELLO on the matrix; outer ring a colour wheel from red at 12 o'clock; ring 1
+ * red, green, blue and white at 12, 3, 6 and 9; ring 2 a white ramp, dim at 12 and brightening
+ * clockwise; inner ring yellow at the 12 hour points. A wrong map shows as breaks or jumps. */
+static void display_test_pattern(void)
+{
+	static const uint8_t hello[32] = {
+		0x00, 0x7f, 0x08, 0x08, 0x08, 0x7f, 0x00, 0x7f, 0x49, 0x49, 0x49, 0x41, 0x00, 0x7f, 0x40, 0x40,
+		0x40, 0x40, 0x00, 0x7f, 0x40, 0x40, 0x40, 0x40, 0x00, 0x3e, 0x41, 0x41, 0x41, 0x3e, 0x00, 0x00,
+	};
+
+	display_clear();
+	display_set_columns(hello);
+	for (unsigned int p = 0; p < 48; p++) {
+		unsigned int seg = p / 8, f = (p % 8) * 255 / 8;
+		uint8_t r = 0, g = 0, b = 0;
+
+		switch (seg) {      /* hue wheel: red, yellow, green, cyan, blue, magenta */
+		case 0: r = 255; g = f; break;
+		case 1: r = 255 - f; g = 255; break;
+		case 2: g = 255; b = f; break;
+		case 3: g = 255 - f; b = 255; break;
+		case 4: b = 255; r = f; break;
+		default: r = 255; b = 255 - f; break;
+		}
+		display_set_ring(0, p, r, g, b);
+		display_set_ring(2, p, 5 * p + 10, 5 * p + 10, 5 * p + 10);
+		if (p % 4 == 0) {
+			display_set_ring(3, p, 255, 160, 0);
+		}
+	}
+	display_set_ring(1, 0, 255, 0, 0);
+	display_set_ring(1, 12, 0, 255, 0);
+	display_set_ring(1, 24, 0, 0, 255);
+	display_set_ring(1, 36, 255, 255, 255);
+}
+
+static void display_off(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	display_scan_stop();
+	printk("display: test pattern off\n");
+}
+static K_WORK_DELAYABLE_DEFINE(display_off_work, display_off);
+
 int main(void)
 {
 	rec.stage = 2;
@@ -314,6 +358,9 @@ int main(void)
 	int derr = display_init();
 
 	printk("display: blanked (%d), probe mailbox at %p\n", derr, display_probe_mailbox());
+	display_test_pattern();
+	printk("display: test pattern for 60 s (%d)\n", display_scan_start());
+	k_work_reschedule(&display_off_work, K_SECONDS(60));
 	display_probe_start();
 
 	rec.stage = 7;
