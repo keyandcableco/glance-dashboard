@@ -10,9 +10,12 @@
  *   only if it confirms itself, which this app does after a minute with Bluetooth up and the
  *   heartbeat fresh; unconfirmed at 2 minutes, it resets and MCUboot swaps the old one back
  *   (health.c, which also runs the watchdog).
- * - The LED display shows a first clock face (face.c); the side button turns it off and on.
+ * - The LED display shows the clock face (face.c): a seconds sweep, a countdown timer and a
+ *   stopwatch on the rings (timers.c, glance_timer.py). The side button turns it off and on, or
+ *   answers a ringing timer; held a second it starts or stops the stopwatch.
  *   Set the time over Bluetooth with glance_settime.py.
  * - The hands step to the time (hands.c), once told where they point with glance_hands.py.
+ * - The analog inputs and the charger's lines are read every 2 s (sensors.c, glance_sensors.py).
  */
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
@@ -30,6 +33,7 @@
 #include "face.h"
 #include "sound.h"
 #include "health.h"
+#include "timers.h"
 
 /* --- boot record: survives a reset (not a power loss), so the next boot can tell how far the last
  * one got. RESETREAS is read at the earliest init, before anything else can clear it. */
@@ -66,20 +70,51 @@ static int boot_rec_early(void)
 SYS_INIT(boot_rec_early, EARLY, 1);
 
 /* --- side button (gpio-keys debounces it) -------------------------------------------------------- */
+/* A press: turns the face on if it's off; on, it answers a ringing timer, else a message, else
+ * turns the face off. Held a second: starts or stops
+ * the stopwatch (two short beeps start it, a short and a long one stop it, a low buzz: no time). */
+#define LONG_MS 1000
 static atomic_t presses;
+static int64_t pressed_at;
 static void press_work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
 	beep(60);
-	face_toggle();
+	if (!face_showing()) {
+		face_toggle();                  /* off: a press only turns it on, answering nothing */
+	} else if (!timers_answer() && !face_answer()) {
+		face_toggle();
+	}
 }
 K_WORK_DEFINE(press_work, press_work_fn);
+
+static void long_work_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	int op = timers_watch(0);
+
+	if (op < 0) {
+		beep(400);
+		return;
+	}
+	beep(40);
+	k_msleep(80);
+	beep(op == 2 ? 40 : 200);
+}
+K_WORK_DELAYABLE_DEFINE(long_work, long_work_fn);
 
 static void on_input(struct input_event *evt, void *user_data)
 {
 	ARG_UNUSED(user_data);
-	if (evt->type == INPUT_EV_KEY && evt->code == INPUT_KEY_0 && evt->value) {
+	if (evt->type != INPUT_EV_KEY || evt->code != INPUT_KEY_0) {
+		return;
+	}
+	if (evt->value) {
 		atomic_inc(&presses);
+		pressed_at = k_uptime_get();
+		k_work_reschedule(&long_work, K_MSEC(LONG_MS));
+	} else if (k_uptime_get() - pressed_at < LONG_MS) {
+		k_work_cancel_delayable(&long_work);    /* a short press */
 		k_work_submit(&press_work);
 	}
 }

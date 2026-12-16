@@ -11,5 +11,6 @@ void display_clear(void);                  /* matrix and rings off (in the buffe
 int display_scan_start(void);              /* scan matrix and rings */
 void display_scan_stop(void);              /* stop and blank */
 bool display_scanning(void);
+int display_set_brightness(uint8_t gb);    /* rings: (gb + 1) / 256 of full current */
 void display_probe_start(void);            /* watch the SWD mailbox, send what it holds */
 void *display_probe_mailbox(void);

@@ -294,6 +294,22 @@ int display_scan_start(void)
 	return 0;
 }
 
+/* The DM164s' global brightness: sent at once if scanning (a frame goes dark), else at the next
+ * start. Call from one thread, like the start and stop. */
+int display_set_brightness(uint8_t gb)
+{
+	global_brightness = gb;
+	if (!scanning) {
+		return 0;
+	}
+	int err = display_scan_start();
+
+	if (err) {
+		display_scan_stop();            /* the scan timer is stopped: don't leave a line lit */
+	}
+	return err;
+}
+
 void display_scan_stop(void)
 {
 	scan_halt();
