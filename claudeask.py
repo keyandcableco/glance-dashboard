@@ -18,10 +18,15 @@ What it reads (the desktop app's own files; their fields aren't documented, so a
 
 The message: the session's name tag, "ERNIE ?", in Claude orange (NAME from the session's title), and never the
 question itself: the clock gives a cue read in a second or two, and the question is the app's (Greg,
-2026-12-16: "Orange light + label"). A tag goes on ahead of the GTD item, so the inner ring breathes orange
-(zclock.ZClock.sync), and on again when its session asks something new; it goes when the session moves on.
+2026-12-16: "Orange light + label"). A tag goes on ahead of the GTD item, so the inner ring (the oldest
+message's colour on our firmware) breathes orange unless an alert from the unread list got there first
+(zclock.ZClock.sync); it goes on again when its session asks something new, and goes when the session moves on.
 Only the MAX_ITEMS newest that stopped within MAX_AGE_S go on (older ones are the sidebar's), so the clock
-keeps room for the GTD item and alerts. A press types
+keeps room for the GTD item and alerts.
+
+A press types nothing while the clock shows only tags: Greg hasn't read the question there, so with
+claude = true a press is refused (zclock.ZClock.claude_pressed), and with "dry" it logs what it would have
+typed. The checks below are kept for the firmware's own ring labels (slices 4/5). A press would type
 LABEL only when all of these hold (press_counts and answer); otherwise the question just comes back:
 - the clock's tag went on for this very question (zclock keeps which), and the session still waits with it
   and the same first button, and shows no permission card;

@@ -275,6 +275,22 @@ class OnTheClock(unittest.TestCase):
         self.sync()
         self.assertEqual(self.clock.written_at, writes)   # settled: nothing more written
 
+    def test_a_rewritten_tag_goes_ahead_again(self):
+        self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["AAA ?", "TO DO: Pay dues"])
+        self.clock.claude_items = [dict(self.question("Go?", "Yes"), text="ERNIE ?")]   # the session renamed
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["ERNIE ?", "TO DO: Pay dues"])
+
+    def test_no_typing_from_a_tag(self):
+        self.clock.claude = mock.Mock(dry=False, answer=lambda item: self.answers.append(item["label"]) or "typed")
+        self.sync()
+        self.age()
+        self.fw.press()
+        self.sync()
+        self.assertEqual(self.answers, [])           # claude = true: Greg never read the question on the clock
+
     def test_a_tag_leaves_the_unread_items_where_they_are(self):
         self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
         self.clock.claude_items = []

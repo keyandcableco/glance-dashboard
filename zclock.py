@@ -28,8 +28,8 @@ of stock's protocol:
   so a press then answers the item.
 - The countdown that stock draws on its ring runs on the firmware's timer (ring 1), which rings by itself.
 - With claude = true (or "dry"), Claude's sessions waiting on Greg with a question go on as messages too, a
-  name tag each ("ERNIE ?") put ahead of the GTD item so the inner ring breathes Claude's orange, and a press
-  types the question's first button into its session (claudeask.py, with its safety rules).
+  name tag each ("ERNIE ?") put ahead of the GTD item so the inner ring breathes Claude's orange; a press on
+  one types nothing while the clock shows only tags ("dry" logs what it would have typed: claudeask.py).
 - The time is set on every link and every hour.
 The firmware takes one link at a time, so glanced lets go of the clock while a script holds it:
 glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
@@ -479,18 +479,16 @@ class ZClock:
                                                     unread.shown(i))) for i in items}
         mono = time.monotonic()
         asks = {mid: item.get("ask") for mid, (item, _data) in want.items() if item.get("kind") == "claude"}
-        tagging = any(mid not in self.shown or self.asked.get(mid) != ask for mid, ask in asks.items())
         for mid in sorted(on_clock):
             shown = self.shown.get(mid)
             stale = shown is None or (shown[0] is None and self.passing.get(mid, 0) <= mono) or \
                 (shown[0] is not None and (mid not in want or looks(want[mid][1]) != looks(shown[1]))) or \
-                (mid in asks and self.asked.get(mid) != asks[mid]) or \
-                (tagging and shown[0] == "gtd")  # a new tag goes on ahead of it: the inner ring takes the oldest's colour
+                (mid in asks and self.asked.get(mid) != asks[mid])
             if stale:
-                await self._write(MSG_CHR, bytes([2, mid]))
-                self.shown.pop(mid, None)
-                self.passing.pop(mid, None)
-                self.asked.pop(mid, None)
+                await self._remove(mid)
+        if any(mid not in self.shown for mid in asks):  # a tag goes on: ahead of the GTD item, so the inner
+            for mid in [m for m, s in self.shown.items() if s[0] == "gtd"]:  # ring takes its orange (the oldest's)
+                await self._remove(mid)
         for mid, (item, data) in sorted(want.items(), key=lambda kv: kv[1][0]["id"] == "gtd"):  # the GTD item last
             if mid not in self.shown:
                 if item["id"] != "gtd" and item.get("kind") != "claude":  # those two don't stop the rings (zshows)
@@ -505,6 +503,12 @@ class ZClock:
             self.hidden.pop(item_id, None)
         if entry:
             await self.answered(entry, now, order, asked)
+
+    async def _remove(self, mid):
+        await self._write(MSG_CHR, bytes([2, mid]))
+        self.shown.pop(mid, None)
+        self.passing.pop(mid, None)
+        self.asked.pop(mid, None)
 
     def is_hidden(self, item):
         was = self.hidden.get(item["id"])
@@ -549,6 +553,9 @@ class ZClock:
         if self.claude is None or not item.get("label"):
             self.hidden[item["id"]] = dict(item)
             log.info("%s: button: %s hidden until it changes (nothing to type)", self.name, item["text"])
+            return
+        if getattr(self.claude, "dry", True) is False:  # the clock showed only the tag: Greg hasn't read the question
+            log.info("%s: button on %r not counted: the clock shows only the tag, not the question", self.name, item["text"])
             return
         mid, shown_text = entry[1][1], entry[1][6:]
         texts = {m: s[1][6:].decode(errors="replace") for m, s in self.shown.items()}
