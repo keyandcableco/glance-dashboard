@@ -303,7 +303,7 @@ class FeedSteps(unittest.TestCase):
         self.feed = zrings.Feed(self.clock, sessions=SimpleNamespace(lights=lambda now: list(self.lights)))
 
     def test_first_link_sends_everything_then_changes_only(self):
-        self.clock.unread.items = [{"id": "p1", "kind": "pickup", "due": NOW + 1800}]
+        self.clock.unread.items = [{"id": "p1", "kind": "pickup", "due": time.time() + 1800}]  # on_link reads the real clock
         asyncio.run(self.feed.on_link())
         self.assertEqual(self.fw.sent(zrings.AGENDA_CHR)[0], bytes([2, 0]))  # what a bridge restart left is cleared
         self.assertEqual(len(self.fw.sent(zrings.AGENDA_CHR)), 2)
