@@ -49,6 +49,7 @@ import screens
 import screensaver
 import textwatch
 import zclock
+import zshows
 import unread
 from glance import CHAR, NOTIFY, PRIORITIES, build_notice, clock_text, enum_value
 import glance_pb2 as pb  # on sys.path via glance
@@ -1196,6 +1197,7 @@ async def main():
                 watchers["texts"] = lambda clock=clock, c=c: textwatch.watch(clock, c["texts"])
             if c.get("gtd"):
                 watchers["gtd"] = clock.gtd_loop
+            watchers["shows"] = lambda clock=clock, c=c: zshows.watch(clock, c.get("forecast"))
             if not tasks and cfg.get("shop_app", {}).get("url"):
                 watchers["followups"] = lambda clock=clock: shopapp.watch_followups(clock, cfg["shop_app"])
             tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
@@ -1238,7 +1240,10 @@ async def main():
         mirror = zclock.ZClock(name, m["address"], m.get("quiet_hours", zclock.QUIET_HOURS), owner=owner, gtd=m.get("gtd"))
         owner.mirrors.append(mirror)
         mirrors.append(mirror)
-        watchers = {"connection": mirror.keep_connected, "messages": mirror.sync_loop}
+        # light shows and words round the rings, by the shown clock's Screensaver and Words switches; its weather
+        weather = m.get("forecast") or cfg["clocks"][owner.name].get("forecast")
+        watchers = {"connection": mirror.keep_connected, "messages": mirror.sync_loop,
+                    "shows": lambda mirror=mirror, weather=weather: zshows.watch(mirror, weather)}
         if mirror.gtd:
             watchers["gtd"] = mirror.gtd_loop
         tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]

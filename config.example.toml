@@ -97,7 +97,9 @@ pause_minutes = 10
 
 # A clock on our own firmware (firmware/zephyr, zclock.py) that shows another clock's list and alerts:
 # its side button answers what's on it as the laptop pop-ups' buttons do. gtd = true adds the open items
-# on the `gtd today` list in turn. No sounds in quiet_hours.
+# on the `gtd today` list in turn. No sounds in quiet_hours. While that clock's Screensaver and Words
+# screens are on, it plays its light shows and scrolls the same words round its rings (zshows.py), with
+# rain or snow while the other clock's [forecast] place has it.
 # [mirrors.bench]
 # address = "AA:BB:CC:DD:EE:FF"
 # of = "office"                  # default: the first clock

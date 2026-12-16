@@ -30,8 +30,10 @@ The firmware takes one link at a time, so glanced lets go of the clock while a s
 glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
 their pid in $XDG_RUNTIME_DIR, kept fresh while they run; glanced takes the clock back once none is fresh
 with its pid alive. The other firmware scripts don't hold it yet: they can't reach the clock while glanced runs.
-Not here: stock's scenes (status ring, screens, words, Claude's face, forecast, schedule), its settings
-(brightness, night mode, quiet hours), its light flash, and stopping a sound (the firmware has no stop).
+The firmware's light shows and words round the rings stand in for stock's Screensaver and Words screens
+(zshows.py, app 0.9.0+); a message that comes while they play stops them, so its breathing ring shows.
+Not here: stock's other scenes (status ring, Claude's face, forecast, schedule), its settings (brightness,
+night mode, quiet hours), its light flash, and stopping a sound (the firmware has no stop).
 """
 import asyncio
 import contextlib
@@ -251,6 +253,7 @@ class ZClock:
         self.answer_seen = "unknown"     # (message id, seconds since, monotonic time) of the clock's last answer
         self.next_id = 1
         self.time_set = 0.0
+        self.rings_until = 0.0           # monotonic time a light show or words on the rings end (zshows)
         self.tasks = set()
 
     # --- the link -----------------------------------------------------------------------------------
@@ -430,6 +433,8 @@ class ZClock:
                 self.passing.pop(mid, None)
         for mid, (item, data) in want.items():
             if mid not in self.shown:
+                if item["id"] != "gtd":
+                    await self.stop_rings()
                 await self._write(MSG_CHR, data)  # quietly: the source's own alert brings its sound
                 self.shown[mid] = (item["id"], data)
         live = {i["id"] for i in self.listed(now)}
@@ -466,20 +471,34 @@ class ZClock:
             self.hidden[item["id"]] = dict(item)
             log.warning("%s: button %s on %r failed: %s", self.name, action, unread.shown(item), e)
 
-    def hushed(self, now=None):
-        """Muted (or the clock it shows is), or in quiet hours: no sounds."""
+    def in_quiet_hours(self, now=None):
         start, end = self.quiet_hours
         hour = time.localtime(now).tm_hour
-        return self.muted or bool(self.owner and self.owner.muted) or \
-            (start <= hour or hour < end if start > end else start <= hour < end)
+        return start <= hour or hour < end if start > end else start <= hour < end
+
+    def hushed(self, now=None):
+        """Muted (or the clock it shows is), or in quiet hours: no sounds."""
+        return self.muted or bool(self.owner and self.owner.muted) or self.in_quiet_hours(now)
 
     def sound_of(self, fields):
         return NO_SOUND if self.hushed() else sound_number(fields.get("sound", "Radar"))
+
+    async def stop_rings(self):
+        """A light show or words on the rings (zshows) stopped, if they're playing."""
+        if self.rings_until <= time.monotonic():
+            return
+        self.rings_until = 0.0
+        try:
+            await self._write(MSG_CHR, bytes([6, 0xFF]))
+            await self._write(MSG_CHR, bytes([7, 0, 0, 0, 0]))
+        except Exception as e:  # the message still goes up; the rings end by themselves
+            log.info("%s: stopping the rings failed: %s", self.name, str(e) or type(e).__name__)
 
     async def to_front(self, item, sound):
         """An item's message (again, if it's there): it comes to the front, with the sound."""
         if not plain_text(unread.shown(item)):
             return  # nothing the clock can draw
+        await self.stop_rings()
         self.hidden.pop(item["id"], None)
         mid = self.item_id(item)
         data = message_bytes(mid, rgb(item.get("color", "Lime")), sound, unread.shown(item))
@@ -498,6 +517,7 @@ class ZClock:
         if len(items) == 1:
             await self.to_front(items[0], sound)
             return
+        await self.stop_rings()
         mid = self.new_id()
         data = message_bytes(mid, color, sound, text)
         await self._write(MSG_CHR, data)
@@ -611,6 +631,7 @@ class ZClock:
             if self.ring == (best["ring_due"], best["id"]) and not self.ring_unknown:
                 return
             secs = max(1, round(best["ring_due"] - now))
+            await self.stop_rings()
             await self._write(TIMERS_CHR, bytes([1]) + struct.pack("<I", secs))
             self.ring, self.ring_unknown = (best["ring_due"], best["id"]), False
         except ConnectionError:
