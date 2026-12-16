@@ -1254,7 +1254,10 @@ async def main():
                         "pickups": lambda clock=clock: pickups.watch(clock),
                         "nudges": lambda clock=clock: nudges.watch(clock),
                         "markers": lambda clock=clock: marker.watch(clock),  # their end after hours, and the time log
-                        "calendar": lambda clock=clock: calwatch.watch(clock)}
+                        "calendar": lambda clock=clock: calwatch.watch(clock),
+                        "rings": clock.rings_loop}  # 0.14's own rings; waits on an older firmware
+            clock.shop_url = cfg.get("shop_app", {}).get("url")
+            clock.forecast_cfg = c.get("forecast")
             if "mail" in c:
                 watchers["mail"] = lambda clock=clock, c=c: mailwatch.watch(clock, c["mail"])
             if "texts" in c:
@@ -1319,6 +1322,9 @@ async def main():
         tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
         log.info("%s shows the %s clock", name, owner.name)
     checks = checkins.Checkins(cfg.get("checkins", []), clocks)  # daily check-ins, across all clocks; set on the panel too
+    for clock in clocks.values():
+        if isinstance(clock, zclock.ZClock):  # the check-ins coming up go on 0.14's agenda
+            clock.checkins = checks
     tasks.append(asyncio.create_task(supervised("check-ins", lambda: checkins.watch(checks))))
     if cfg.get("shop_app", {}).get("url"):  # pickups both ways with the shop app, across all clocks
         tasks.append(asyncio.create_task(supervised("pickup sync", lambda: pickupsync.watch(clocks, cfg["shop_app"]["url"]))))

@@ -31,6 +31,9 @@ of stock's protocol:
   name tag each ("ERNIE ?") put ahead of the GTD item so the inner ring breathes Claude's orange; a press on
   one types nothing while the clock shows only tags ("dry" logs what it would have typed: claudeask.py).
 - The time is set on every link and every hour.
+- On app 0.14 or later (its rings service is there, looked for on every link) the four rings each have a steady
+  job fed from here (zrings.py): the agenda, how long, the weather and Claude's sessions. Then Claude's name
+  tags stay off the messages (the sessions' lights show them) and so does ON BATTERY (the clock shows its own).
 The firmware takes one link at a time, so glanced lets go of the clock while a script holds it:
 glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
 their pid in $XDG_RUNTIME_DIR, kept fresh while they run; glanced takes the clock back once none is fresh
@@ -61,6 +64,7 @@ import desktop
 import marker
 import pickups
 import unread
+import zrings
 from glance import clock_text, pb
 
 log = logging.getLogger("glanced.zclock")
@@ -295,6 +299,11 @@ class ZClock:
         self.press_at = None             # (earliest, latest) monotonic time of the press new_answer found
         self.order = []                  # the message ids on the clock at the last look, oldest first
         self.tasks = set()
+        self.own_rings = False           # the linked clock runs 0.14 or later: its rings take the feeds (zrings.py)
+        self.feed = None                 # zrings.Feed, while rings_loop runs
+        self.shop_url = None             # the shop app, for how long (its clock-in)
+        self.forecast_cfg = None         # [clocks.<name>.forecast], for the weather on ring 2
+        self.checkins = None             # checkins.Checkins, for the check-ins coming up on the agenda
 
     # --- the link -----------------------------------------------------------------------------------
     @property
@@ -321,7 +330,9 @@ class ZClock:
                 self.client, self.ready, linked = client, False, True
                 if held(self.addr):  # a script came while this was connecting: let go at once
                     continue
-                log.info("%s: connected to %s (our firmware)", self.name, self.addr)
+                self.own_rings = zrings.has_rings(client)
+                log.info("%s: connected to %s (our firmware%s)", self.name, self.addr,
+                         ", with its own rings" if self.own_rings else "")
                 await self.set_time()
                 try:
                     await self.send_volume()
@@ -431,9 +442,9 @@ class ZClock:
         return {"id": "gtd", "kind": "gtd", "text": f"TO DO: {title}", "color": GTD_COLOR, "time": 0}
 
     def listed(self, now):
-        """The unread list, the GTD item, and Claude's questions."""
+        """The unread list, the GTD item, and Claude's questions (on 0.14 the sessions feed shows those)."""
         gtd = self.gtd_item(now) if self.gtd else None
-        return list(self.unread.items) + ([gtd] if gtd else []) + list(self.claude_items)
+        return list(self.unread.items) + ([gtd] if gtd else []) + ([] if self.own_rings else list(self.claude_items))
 
     async def sync_loop(self):
         """Keep the clock's messages in step with the unread list, act on its answers, and keep its time."""
@@ -760,7 +771,8 @@ class ZClock:
         return {"messages": messages, "quiet_hours": list(self.quiet_hours),
                 "ring": {"due": self.ring[0], "id": self.ring[1]} if rang else None,
                 "rings": {"playing": playing[0], "until": playing[1]} if playing and self.connected else None,
-                "rings_paused": self.rings_paused if self.connected else "not linked"}
+                "rings_paused": self.rings_paused if self.connected else "not linked",
+                "feeds": self.feed.json() if self.feed and self.own_rings and self.connected else None}
 
     # --- what the panel asks for that stock has and this clock hasn't -------------------------------
     async def read_settings(self):
@@ -823,6 +835,27 @@ class ZClock:
         await self._write(SOUND_CHR, bytes([2, volume_byte(self.volume)]))
 
     # --- power ------------------------------------------------------------------------------------------
+    async def rings_loop(self):
+        """On 0.14 or later, every zrings.STEP_S: the agenda, Claude's sessions, how long and the weather
+        (zrings.Feed); everything sent again on each new link. On an older clock it only waits."""
+        self.feed = zrings.Feed(self)
+        linked = None
+        while True:
+            await asyncio.sleep(zrings.STEP_S)
+            if not (self.ready and self.connected and self.own_rings):
+                linked = None
+                continue
+            try:
+                if linked is not self.client:
+                    await self.feed.on_link()
+                    linked = self.client
+                else:
+                    await self.feed.step(time.time())
+            except ConnectionError:
+                continue
+            except Exception as e:  # tried again next step
+                log.warning("%s: rings feed failed: %s", self.name, str(e) or type(e).__name__)
+
     async def power_loop(self):
         """Every SENSE_EVERY_S, the power lines. Unplugged: "ON BATTERY" on the clock and the laptop, kept (it stays
         until power is back or it's dismissed), since on battery the face goes dark after 10 minutes and a pulled plug
@@ -852,6 +885,17 @@ class ZClock:
         was = self.power
         log.info("%s: power %s (was %s)", self.name, power, was or "unknown")
         kept = [i for i in self.unread.items if i.get("source") == POWER_SOURCE]
+        if self.own_rings:  # 0.14 shows its own BATT label and amber ring: no alert of ours on the clock to double it
+            self.power = power
+            for item in kept:  # one kept from before the flash
+                self.unread.clear(item["id"])
+            if kept:
+                self.wake()
+            if power == "battery":
+                desktop.note(f"{self.name.capitalize()} clock is on battery: plug it in.")
+            elif was == "battery":
+                desktop.note(f"{self.name.capitalize()} clock is on power again.")
+            return
         if power == "battery":
             if not kept:  # one already kept (from before a link drop or a bridge restart) isn't counted up again
                 await self.alert(POWER_SOURCE, keep=True, text=POWER_TEXT, color="Red", sound="Radar", priority="critical")
