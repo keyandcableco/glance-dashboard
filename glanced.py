@@ -1257,6 +1257,7 @@ async def main():
                         "calendar": lambda clock=clock: calwatch.watch(clock),
                         "rings": clock.rings_loop}  # 0.14's own rings; waits on an older firmware
             clock.shop_url = cfg.get("shop_app", {}).get("url")
+            clock.brightness = zclock.brightness_byte(name, c.get("brightness"))
             clock.forecast_cfg = c.get("forecast")
             if "mail" in c:
                 watchers["mail"] = lambda clock=clock, c=c: mailwatch.watch(clock, c["mail"])
@@ -1310,6 +1311,7 @@ async def main():
             continue
         mirror = zclock.ZClock(name, m["address"], m.get("quiet_hours", zclock.QUIET_HOURS), owner=owner, gtd=m.get("gtd"))
         owner.mirrors.append(mirror)
+        mirror.brightness = zclock.brightness_byte(name, m.get("brightness"))
         mirrors.append(mirror)
         # light shows and words round the rings, by the shown clock's Screensaver and Words switches; its weather
         weather = m.get("forecast") or cfg["clocks"][owner.name].get("forecast")

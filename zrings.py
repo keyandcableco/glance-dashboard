@@ -62,7 +62,7 @@ PAINT_RETRY_S = 60         # a paint that failed is tried again after this
 FORECAST_RETRY_S = 120     # a forecast fetch that failed is tried again after this
 PAINT_MTU = 150            # a paint is 147 bytes and the firmware takes no long writes: it needs this ATT MTU
 WEATHER_RING, STEADY = 2, 1
-LEVEL = 0.35               # the weather's brightness: a steady ring at full would glare
+LEVEL = 1.0                # the weather's brightness, full (Greg, 2026-12-16: "make everything max brightness")
 RAIN_PCT = 50
 # On these LEDs yellow shows green and white shows blue (green strongest): warm stops at amber (255, 130, 0)
 TEMPS = ((10, (0, 40, 255)), (40, (0, 200, 255)), (60, (0, 255, 60)), (75, (255, 130, 0)), (90, (255, 30, 0)))

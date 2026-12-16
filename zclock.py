@@ -171,9 +171,25 @@ def press_action(item, now):
     return buttons[0][0]
 
 
+BRIGHTNESS_MAX, BRIGHTNESS_AUTO = 128, 255  # face.c's BRIGHTNESS_MAX; 255 = follow the light sensor
+
+
 def volume_byte(percent):
     """The panel's 0..100 as the firmware's volume (sound.c: 0..255, 128 at first; 255 is a full-scale sample)."""
     return round(percent * 255 / 100)
+
+
+def brightness_byte(name, value):
+    """config.toml's brightness for the rings: "max", 0..128 or "auto" (the clock's light sensor, as at boot), as the
+    byte of the firmware's {5, level} (messages.c); None leaves it to the clock."""
+    if value is None:
+        return None
+    if value in ("max", "auto"):
+        return BRIGHTNESS_MAX if value == "max" else BRIGHTNESS_AUTO
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= BRIGHTNESS_MAX:
+        return value
+    log.warning('%s: brightness should be "max", "auto" or 0..%d; left to the clock', name, BRIGHTNESS_MAX)
+    return None
 
 
 def power_of(data):
@@ -299,6 +315,7 @@ class ZClock:
         self.press_at = None             # (earliest, latest) monotonic time of the press new_answer found
         self.order = []                  # the message ids on the clock at the last look, oldest first
         self.tasks = set()
+        self.brightness = None           # the rings' brightness byte sent on every link, or None (brightness_byte)
         self.own_rings = False           # the linked clock runs 0.14 or later: its rings take the feeds (zrings.py)
         self.feed = None                 # zrings.Feed, while rings_loop runs
         self.shop_url = None             # the shop app, for how long (its clock-in)
@@ -338,6 +355,10 @@ class ZClock:
                     await self.send_volume()
                 except Exception as e:  # not worth the link: the messages matter more
                     log.warning("%s: volume not sent: %s", self.name, str(e) or type(e).__name__)
+                try:
+                    await self.send_brightness()
+                except Exception as e:  # nor this
+                    log.warning("%s: brightness not sent: %s", self.name, str(e) or type(e).__name__)
                 await self.start_fresh()
                 self.ready = True
                 self.changed.set()
@@ -833,6 +854,11 @@ class ZClock:
                 self.volume = round(data[2] * 100 / 255)
             return
         await self._write(SOUND_CHR, bytes([2, volume_byte(self.volume)]))
+
+    async def send_brightness(self):
+        """config.toml's brightness to the clock (it keeps it until a power loss: sent on every link)."""
+        if self.brightness is not None:
+            await self._write(MSG_CHR, bytes([5, self.brightness]))
 
     # --- power ------------------------------------------------------------------------------------------
     async def rings_loop(self):
