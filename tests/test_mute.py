@@ -33,11 +33,11 @@ class Mute(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
 
-    def run_app(self, clock, steps):
+    def run_app(self, clock, steps, framers=()):
         from aiohttp.test_utils import TestClient, TestServer
 
         async def run():
-            async with TestClient(TestServer(glanced.make_app({clock.name: clock}))) as client:
+            async with TestClient(TestServer(glanced.make_app({clock.name: clock}, framers=framers))) as client:
                 await steps(client)
         asyncio.run(run())
 
@@ -97,13 +97,22 @@ class Mute(unittest.TestCase):
         async def steps(client):
             r = await client.get("/sound-switch")
             self.assertEqual(r.status, 200)
-            self.assertEqual(r.headers["Content-Security-Policy"],
-                             "frame-ancestors 'self' https://keyandcable-pi.tailaeddec.ts.net:8450")
+            self.assertEqual(r.headers["Content-Security-Policy"], "frame-ancestors 'self'")   # none set: its own page only
             text = await r.text()
             self.assertIn('path = "/mute"', text)
             self.assertIn("mute: !now", text)
             self.assertIn('"/volume"', text)  # our firmware's clock: a volume slider beside it
         self.run_app(clock_in(self.folder.name), steps)
+
+    def test_sound_switch_framed_by_config(self):
+        async def steps(client):
+            r = await client.get("/sound-switch")
+            self.assertEqual(r.headers["Content-Security-Policy"],
+                             "frame-ancestors 'self' https://dashboard.example.net:8450 http://10.0.0.5")
+        with self.assertLogs("glanced", "WARNING") as said:
+            self.run_app(clock_in(self.folder.name), steps,
+                         ["https://dashboard.example.net:8450", "http://10.0.0.5", "https://x.net; script-src *", "*", 5])
+        self.assertEqual(len(said.output), 3)   # the three that aren't origins, left out
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 # Your setup: never commit these
 config.toml
+config.toml.*
 panel_password
 anthropic_api_key
 calendar_url

@@ -57,9 +57,21 @@ import glance_pb2 as pb  # on sys.path via glance
 
 PANEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.html")
 SOUND_SWITCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound-switch.html")
-# The pages that may show it in a frame: its own, and Greg's dashboard (served from the Pi). No other site's page
-# can frame it, so none can trick a click on the switch.
-SOUND_SWITCH_FRAMED_BY = "'self' https://keyandcable-pi.tailaeddec.ts.net:8450"
+# The pages that may show it in a frame: its own, and the sites named in config.toml's [sound_switch] framed_by
+# (a dashboard). No other site's page can frame it, so none can trick a click on the switch.
+FRAMER = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?")
+
+
+def framed_by(origins):
+    """The Content-Security-Policy frame-ancestors list: 'self' and each origin that is one (scheme, host,
+    optional port); anything else is left out with a warning, so config can't add to the header."""
+    allowed = ["'self'"]
+    for origin in origins or []:
+        if isinstance(origin, str) and FRAMER.fullmatch(origin):
+            allowed.append(origin)
+        else:
+            log.warning("[sound_switch] framed_by: %r isn't an origin like https://host:port; left out", origin)
+    return " ".join(allowed)
 SETTINGS_CMD = bytes([5, 0, 0, 0])
 TIMER, TIMER_STOP = 3, 10
 FLASH_S = 3.5  # the light flash runs 3 s; its scene is deleted after
@@ -487,8 +499,10 @@ async def read_body(request):
     return body
 
 
-def make_app(clocks, shop_url=None, checks=None, desk=None):
-    """The HTTP API and panel. desk (desktop.Desk): its pop-ups' buttons are answered here (act)."""
+def make_app(clocks, shop_url=None, checks=None, desk=None, framers=()):
+    """The HTTP API and panel. desk (desktop.Desk): its pop-ups' buttons are answered here (act); framers: the
+    other sites whose pages may frame /sound-switch."""
+    frame_ancestors = f"frame-ancestors {framed_by(framers)}"
     default = next(iter(clocks.values()))
 
     def pick(request, body=None):
@@ -1186,7 +1200,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         return web.FileResponse(PANEL)
 
     async def sound_switch(request):  # the clock's sound on/off alone, for a frame in another page (Greg's dashboard)
-        return web.FileResponse(SOUND_SWITCH, headers={"Content-Security-Policy": f"frame-ancestors {SOUND_SWITCH_FRAMED_BY}"})
+        return web.FileResponse(SOUND_SWITCH, headers={"Content-Security-Policy": frame_ancestors})
 
     app = web.Application(middlewares=[password_check()])
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
@@ -1308,7 +1322,8 @@ async def main():
         tasks.append(asyncio.create_task(supervised("desktop", desktop.desk.run)))
         tasks += [asyncio.create_task(supervised(f"{name} link warning", lambda clock=clock: desktop.watch_link(clock)))
                   for name, clock in [*clocks.items(), *((m.name, m) for m in mirrors)]]
-    runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk))
+    runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk,
+                                    (cfg.get("sound_switch") or {}).get("framed_by")))
     await runner.setup()
     port = cfg.get("port", 8740)
     await web.TCPSite(runner, "0.0.0.0", port).start()

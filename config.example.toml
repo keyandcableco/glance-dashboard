@@ -9,6 +9,11 @@ port = 8740
 # url = "http://192.168.1.50:8001"
 # followup_hours = [10, 15]   # when to nag about follow-ups that are due
 
+# Optional: other sites whose pages may show the sound switch (/sound-switch) in a frame, such as a dashboard.
+# Its own page always may; no other can, so none can trick a click on it.
+# [sound_switch]
+# framed_by = ["https://dashboard.example.net:8450"]
+
 # Pop-ups on this computer's desktop for what comes to the clocks, with buttons (Dismiss, Arrived, Took it,
 # Done, Snooze), on by default; nothing pops up without a desktop session (see desktop.py).
 # [desktop]
