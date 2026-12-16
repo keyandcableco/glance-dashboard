@@ -43,6 +43,8 @@ import unicodedata
 from pathlib import Path
 
 from bleak import BleakClient
+from bleak.backends.bluezdbus.manager import get_global_bluez_manager
+from bleak.backends.device import BLEDevice
 
 import desktop
 import marker
@@ -154,6 +156,20 @@ def message_bytes(mid, color, sound, text):
     return bytes([1, mid, *color, sound]) + plain_text(text).encode()
 
 
+async def held_link(addr):
+    """The clock as a device BlueZ is still linked to with no one using it (a test script that was stopped
+    leaves that, and the clock doesn't advertise while linked, so a scan can't find it), for bleak to take
+    the link over; else the address, for bleak to scan for."""
+    try:
+        manager = await get_global_bluez_manager()
+        path = f"{manager.get_default_adapter()}/dev_{addr.upper().replace(':', '_')}"
+        if manager.is_connected(path):
+            return BLEDevice(addr, None, {"path": path})
+    except Exception as e:  # no adapter powered, BlueZ restarting: the scan says what's wrong
+        log.debug("BlueZ lookup of %s failed: %s", addr, e)
+    return addr
+
+
 async def gtd_today():
     """The open items' titles on Greg's GTD today list (gtd today), in GTD_SECTIONS order; none before
     today's list is made."""
@@ -218,8 +234,9 @@ class ZClock:
         while True:
             linked = False
             lost = asyncio.Event()
-            client = BleakClient(self.addr, disconnected_callback=lambda _, lost=lost: lost.set())
+            client = None
             try:
+                client = BleakClient(await held_link(self.addr), disconnected_callback=lambda _, lost=lost: lost.set())
                 await client.connect(timeout=20)
                 self.client, self.ready, linked = client, False, True
                 log.info("%s: connected to %s (our firmware)", self.name, self.addr)
@@ -234,8 +251,9 @@ class ZClock:
                             str(e) or type(e).__name__, RETRY_S if linked else delay)
             finally:
                 self.ready = False
-                with contextlib.suppress(Exception):
-                    await client.disconnect()  # a link that failed half-way mustn't stay up: the firmware takes one
+                if client is not None:  # a link that failed half-way mustn't stay up: the firmware takes one
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(client.disconnect(), 20)
             if linked:
                 delay = RETRY_S
             await asyncio.sleep(delay)
