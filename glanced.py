@@ -66,7 +66,13 @@ def framed_by(origins):
     """The Content-Security-Policy frame-ancestors list: 'self' and each origin that is one (scheme, host,
     optional port); anything else is left out with a warning, so config can't add to the header."""
     allowed = ["'self'"]
-    for origin in origins or []:
+    if isinstance(origins, str):  # one site written without the list's brackets
+        origins = [origins]
+    if not isinstance(origins, (list, tuple)):
+        if origins is not None:
+            log.warning("[sound_switch] framed_by should be a list of origins, not %r; only its own page may frame it", origins)
+        origins = []
+    for origin in origins:
         if isinstance(origin, str) and FRAMER.fullmatch(origin):
             allowed.append(origin)
         else:
@@ -1323,7 +1329,7 @@ async def main():
         tasks += [asyncio.create_task(supervised(f"{name} link warning", lambda clock=clock: desktop.watch_link(clock)))
                   for name, clock in [*clocks.items(), *((m.name, m) for m in mirrors)]]
     runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk,
-                                    (cfg.get("sound_switch") or {}).get("framed_by")))
+                                    sound_switch.get("framed_by") if isinstance(sound_switch := cfg.get("sound_switch"), dict) else None))
     await runner.setup()
     port = cfg.get("port", 8740)
     await web.TCPSite(runner, "0.0.0.0", port).start()

@@ -114,6 +114,15 @@ class Mute(unittest.TestCase):
                          ["https://dashboard.example.net:8450", "http://10.0.0.5", "https://x.net; script-src *", "*", 5])
         self.assertEqual(len(said.output), 3)   # the three that aren't origins, left out
 
+    def test_framed_by_shapes(self):
+        self.assertEqual(glanced.framed_by("https://dash.example.net:8450"), "'self' https://dash.example.net:8450")
+        self.assertEqual(glanced.framed_by([]), "'self'")
+        self.assertEqual(glanced.framed_by(None), "'self'")
+        with self.assertLogs("glanced", "WARNING"):
+            self.assertEqual(glanced.framed_by(5), "'self'")
+        with self.assertLogs("glanced", "WARNING"):
+            self.assertEqual(glanced.framed_by(True), "'self'")
+
 
 if __name__ == "__main__":
     unittest.main()
