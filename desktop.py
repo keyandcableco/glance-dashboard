@@ -225,6 +225,7 @@ class Desk:
 
     def __init__(self, clocks, path=STATE, address=None):
         self.clocks = clocks  # name -> Clock
+        self.linked = dict(clocks)  # name -> clock whose link is watched (watch_link): these, and the mirrors (zclock.py)
         self.path = path
         self.address = address  # the bus's; None: the session bus (DBUS_SESSION_BUS_ADDRESS)
         self.bus = None
@@ -385,7 +386,7 @@ class Desk:
         if entry.get("until"):
             return now >= entry["until"]
         if entry.get("link"):  # the no-link warning: until the link is back
-            clock = self.clocks.get(entry.get("clock"))
+            clock = self.linked.get(entry.get("clock"))
             return clock is None or clock.connected
         item = self.item_of(entry)
         return item is None or item.get("due") != entry.get("due")

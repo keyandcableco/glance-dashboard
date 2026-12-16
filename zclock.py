@@ -1,0 +1,581 @@
+"""A Glance Clock on our own firmware (firmware/zephyr, app 0.8.2+): glanced's driver for it.
+
+Two ways to set one up in config.toml:
+    [mirrors.family]              # shows what another clock does: its list, its alerts, its countdowns
+    address = "F6:E0:EB:4A:DC:85"
+    of = "shop"                   # the clock it shows (default: the first clock)
+    gtd = true                    # and Greg's GTD today list, its open items in turn
+or
+    [clocks.family]               # a clock of its own, with its own sources, as a stock clock has
+    address = "F6:E0:EB:4A:DC:85"
+    kind = "zephyr"
+Either takes quiet_hours = [from, till] (23 to 4 by default): no sounds then.
+
+It stands in for glanced.Clock where the sources and the panel reach a clock (alert, notify, countdown,
+refresh_ring, play, the unread list, mute), and drives the firmware's own Bluetooth services instead
+of stock's protocol:
+- What's on the unread list goes on the clock as messages (up to MAX_SHOWN, check-ins first, then the
+  newest, then the GTD item): the text scrolls across the matrix and the inner ring breathes in the item's
+  colour. Timers, pickups, drop-offs and hard stops wait until they're due; started markers stay off.
+- A press of the clock's side button answers the message on show, and the bridge does what that item's
+  laptop pop-up button does (glanced's act): a check-in's Took it, a due pickup's Picked up, a drop-off's
+  Arrived, Dismiss for the rest. One with no button to press (a timer not yet rung, the GTD item) is only
+  hidden until it changes.
+- Alerts not kept (answers like "MEDS DONE") show as a message for TRANSIENT_S, then go. A repeat about an item
+  that's on the clock ("MEDS NOW" every 10 min) brings that item's message to the front with its sound instead,
+  so a press then answers the item.
+- The countdown that stock draws on its ring runs on the firmware's timer (ring 1), which rings by itself.
+- The time is set on every link and every hour.
+The firmware takes one link at a time: while glanced holds it, glance_update.py and the other
+firmware scripts can't reach the clock (stop glanced, or the test instance, first).
+Not here: stock's scenes (status ring, screens, words, Claude's face, forecast, schedule), its settings
+(brightness, night mode, quiet hours), its light flash, and stopping a sound (the firmware has no stop).
+"""
+import asyncio
+import contextlib
+import datetime
+import json
+import logging
+import re
+import struct
+import time
+import unicodedata
+from pathlib import Path
+
+from bleak import BleakClient
+
+import desktop
+import marker
+import pickups
+import unread
+from glance import clock_text, pb
+
+log = logging.getLogger("glanced.zclock")
+
+UUID = "3c0a1f{:02x}-6d2e-4b8a-9c1d-5e7f8a9b0c1d"
+TIME_CHR, SOUND_CHR, TIMERS_CHR, MSG_CHR = (UUID.format(n) for n in (0x01, 0x21, 0x51, 0x61))
+MAX_SHOWN = 3        # the firmware holds 4 messages; one is kept free for a passing alert
+TRANSIENT_S = 15
+POLL_S = 1           # how often the clock is asked whether a message was answered: two presses are 1.5 s apart at least
+TIME_EVERY_S = 3600
+RETRY_S, RETRY_MAX_S = 5, 300
+RING_MAX_S = 24 * 3600  # the firmware's timer is at most a day
+QUIET_HOURS = (23, 4)  # the shop clock's quiet hours
+NO_SOUND = 0xFF
+WAIT_KINDS = ("pickup", "dropoff", "timer", "stages", "stop")  # shown only once due
+GTD = Path.home() / ".local" / "bin" / "gtd"
+GTD_EVERY_S, GTD_TURN_S = 120, 180  # read the list every 2 min; each open item has the message for 3 min
+GTD_SECTIONS = ("attention", "step", "quick")  # as the shop clock's words screen (clock-words-gtd): no clean-up
+GTD_COLOR = "LightSlateBlue"
+
+# stock's colour names (glance.proto) as RGB, at full strength: the LEDs show hue, the clock sets brightness
+COLORS = {
+    "black": (200, 200, 200), "darkgoldenrod": (184, 134, 11), "darkorange": (255, 140, 0), "olive": (128, 128, 0),
+    "orangered": (255, 69, 0), "red": (255, 0, 0), "maroon": (128, 0, 0), "darkmagenta": (139, 0, 139),
+    "mediumvioletred": (199, 21, 133), "brown": (165, 42, 42), "indigo": (75, 0, 130),
+    "blueviolet": (138, 43, 226), "white": (200, 200, 200), "lightslateblue": (132, 112, 255),
+    "royalblue": (65, 105, 225), "blue": (0, 0, 255), "cornflowerblue": (100, 149, 237), "skyblue": (135, 206, 235),
+    "turquoise": (64, 224, 208), "aqua": (0, 255, 255), "mediumspringgreen": (0, 250, 154),
+    "limegreen": (50, 205, 50), "darkgreen": (0, 100, 0), "lime": (0, 255, 0), "lawngreen": (124, 252, 0),
+}
+
+
+def rgb(name):
+    """A stock colour name as RGB scaled up to full strength; unknown names (Google1..29) are white."""
+    r, g, b = COLORS.get(str(name).lower(), COLORS["white"])
+    top = max(r, g, b) or 1
+    return tuple(min(255, v * 255 // top) for v in (r, g, b))
+
+
+def sound_number(name):
+    """A stock sound name as the firmware's sound number (the WAVs on its flash, in stock's order), or
+    NO_SOUND. ValueError on a name stock doesn't have. The order is a guess: Waves = 0, Rise = 1 ..."""
+    for key, val in pb.Sound.items():
+        if key.lower() == str(name).lower():
+            return NO_SOUND if val == 0 else val - 1
+    raise ValueError(f"unknown sound {name!r}")
+
+
+ICON_WORDS = {"heart": "<3", "deg": "o"}
+
+
+def plain_text(text):
+    """The words as the firmware's ASCII font can draw them: {icon} names dropped (a few kept as
+    look-alikes), quotes and dashes made plain, accents folded, the rest left out."""
+    text = re.sub(r"\{(\w+)\}", lambda m: f" {ICON_WORDS.get(m[1].lower(), '')} ", str(text))
+    text = unicodedata.normalize("NFKD", clock_text(text)).encode("ascii", "ignore").decode()
+    return " ".join(text.split())[:120]
+
+
+def wanted(items, now):
+    """The items that belong on the clock now, at most MAX_SHOWN: check-ins first, then the newest."""
+    def due(item):
+        return item.get("kind") not in WAIT_KINDS or item.get("done") or item.get("due", 0) <= now
+    shown = [i for i in items if i.get("kind") != marker.KIND and due(i) and plain_text(unread.shown(i))]
+    shown.sort(key=lambda i: (i.get("kind") != "checkin", -i.get("time", 0)))
+    return shown[:MAX_SHOWN]
+
+
+def about(item, text):
+    """Whether an alert's text is about this item: its own text again, or pickups.watch's repeat for it
+    ("MEDS NOW", "PICKUP NOW SAM", "STOP 5 MIN")."""
+    words = plain_text(text)
+    if words and words == plain_text(unread.shown(item)):
+        return True
+    spec = pickups.KINDS.get(item.get("kind"))
+    if not spec:
+        return False
+    name = plain_text(item.get("name", ""))
+    lead = spec["label"] or plain_text(item.get("say") or name)
+    return bool(lead) and words.startswith(lead + " ") and (not spec["label"] or not name or words.endswith(" " + name))
+
+
+def press_action(item, now):
+    """What a press on the clock does to this item: the first button of its laptop pop-up (desktop.describe),
+    "clear" for one that has none there (a text), or None where the button would cancel something, and
+    for the GTD item."""
+    if item.get("kind") == "gtd":
+        return None
+    described = desktop.describe(item, now)
+    if described is None:
+        return "clear"
+    buttons = described[2]
+    if not buttons or buttons[0][0] == "cancel":
+        return None
+    return buttons[0][0]
+
+
+def looks(data):
+    """A message's colour and text, not its id or sound: what a change on the list must redraw."""
+    return data[2:5] + data[6:]
+
+
+def message_bytes(mid, color, sound, text):
+    return bytes([1, mid, *color, sound]) + plain_text(text).encode()
+
+
+async def gtd_today():
+    """The open items' titles on Greg's GTD today list (gtd today), in GTD_SECTIONS order; none before
+    today's list is made."""
+    proc = await asyncio.create_subprocess_exec(str(GTD), "today", "--json", stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("gtd took over 30 s") from None
+    if proc.returncode:
+        raise RuntimeError(f"gtd failed ({proc.returncode})")
+    day = json.loads(out)
+    if day.get("day") != datetime.date.today().isoformat():
+        return []
+    sections = {s.get("key"): s.get("items") or [] for s in day.get("sections") or []}
+    return [i["title"] for key in GTD_SECTIONS for i in sections.get(key, []) if not i.get("done_at") and i.get("title")]
+
+
+class ZClock:
+    kind = "zephyr"
+
+    def __init__(self, name, addr, quiet_hours=QUIET_HOURS, owner=None, gtd=False):
+        self.name = name
+        self.addr = addr
+        self.quiet_hours = tuple(quiet_hours)
+        self.owner = owner               # a mirror's: the clock whose list and alerts it shows
+        self.gtd = gtd
+        self.gtd_titles = []
+        self.client = None
+        self.ready = False               # linked, and the clock's messages put right (start_fresh)
+        self.lock = asyncio.Lock()
+        self.unread = owner.unread if owner else unread.Unread(name)
+        self.ring = None                 # (due, item id) on the firmware's timer
+        self.ring_unknown = True         # after a link the timer may run one we no longer know about
+        self.events = []                 # calendar events, from calwatch
+        self.last_alert = 0.0
+        self.woken = asyncio.Event()
+        self.changed = asyncio.Event()   # look at the unread list now
+        self.mute_path = Path(__file__).resolve().parent / f"mute-{name}.json"
+        self.muted = self.load_muted()
+        self.act = None                  # glanced.make_app's act: (clock, item, action) -> what to say
+        self.ids = {}                    # item id -> message id
+        self.shown = {}                  # message id on the clock -> (item id or None, bytes sent)
+        self.passing = {}                # message id of a passing alert -> monotonic time it goes
+        self.hidden = {}                 # item id -> the item as it was when a press hid it
+        self.answer_seen = "unknown"     # (message id, seconds since, monotonic time) of the clock's last answer
+        self.next_id = 1
+        self.time_set = 0.0
+        self.tasks = set()
+
+    # --- the link -----------------------------------------------------------------------------------
+    @property
+    def connected(self):
+        return bool(self.client and self.client.is_connected)
+
+    async def keep_connected(self):
+        """Hold the link: retried 5 s after it drops, and less and less often (to 5 min) while the clock
+        can't be reached. On every link: the time, then the clock's messages put right."""
+        delay = RETRY_S
+        while True:
+            linked = False
+            lost = asyncio.Event()
+            client = BleakClient(self.addr, disconnected_callback=lambda _, lost=lost: lost.set())
+            try:
+                await client.connect(timeout=20)
+                self.client, self.ready, linked = client, False, True
+                log.info("%s: connected to %s (our firmware)", self.name, self.addr)
+                await self.set_time()
+                await self.start_fresh()
+                self.ready = True
+                self.changed.set()
+                await lost.wait()
+                log.warning("%s: disconnected", self.name)
+            except Exception as e:  # BLE errors come in many types; just retry
+                log.warning("%s: link failed: %s; trying again in %d s", self.name,
+                            str(e) or type(e).__name__, RETRY_S if linked else delay)
+            finally:
+                self.ready = False
+                with contextlib.suppress(Exception):
+                    await client.disconnect()  # a link that failed half-way mustn't stay up: the firmware takes one
+            if linked:
+                delay = RETRY_S
+            await asyncio.sleep(delay)
+            if not linked:
+                delay = min(delay * 2, RETRY_MAX_S)
+
+    async def resync(self):  # glanced.Clock's; here the time is set every hour (sync_loop)
+        await asyncio.Event().wait()
+
+    async def _write(self, char, data):
+        if not self.connected:
+            raise ConnectionError("clock not connected")
+        async with self.lock:
+            await self.client.write_gatt_char(char, data, response=True)
+
+    async def _read(self, char):
+        if not self.connected:
+            raise ConnectionError("clock not connected")
+        async with self.lock:
+            return bytes(await self.client.read_gatt_char(char))
+
+    async def set_time(self):
+        now = time.time()
+        offset = time.localtime(now).tm_gmtoff // 60
+        await self._write(TIME_CHR, struct.pack("<Ih", int(now), offset))
+        self.time_set = now
+        log.info("%s: time set", self.name)
+
+    async def start_fresh(self):
+        """After a link: clear the clock's messages (it may hold ones from before a bridge restart), then act on
+        a press made while the link was down; the timer is put right by _ring."""
+        pressed = self.new_answer(await self._read(MSG_CHR))
+        entry = self.shown.get(pressed)
+        await self._write(MSG_CHR, bytes([2, 0]))
+        self.shown.clear()
+        self.passing.clear()
+        self.ring_unknown = True
+        await self._ring()
+        if entry:
+            await self.answered(entry, time.time())
+
+    # --- messages -----------------------------------------------------------------------------------
+    def new_answer(self, data):
+        """The message id of a press made since the last look, or None. The clock gives its last answer's id
+        and the seconds since it: a new press is another id, or those seconds starting over. The first look
+        of a run only takes note."""
+        last, ago = data[5], struct.unpack_from("<I", data, 6)[0]
+        mono = time.monotonic()
+        seen, self.answer_seen = self.answer_seen, None if not last or ago == 0xFFFFFFFF else (last, ago, mono)
+        if self.answer_seen is None or seen == "unknown":
+            return None
+        if seen is None or last != seen[0] or ago + 1.5 < seen[1] + (mono - seen[2]):
+            return last
+        return None
+
+    def new_id(self):
+        used = set(self.shown) | set(self.ids.values())
+        for _ in range(250):
+            mid, self.next_id = self.next_id, self.next_id % 250 + 1
+            if mid not in used:
+                return mid
+        self.ids.clear()  # 250 in use can't happen with MAX_SHOWN; start over rather than fail
+        return self.next_id
+
+    def item_id(self, item):
+        if item["id"] not in self.ids:
+            self.ids[item["id"]] = self.new_id()
+        return self.ids[item["id"]]
+
+    def gtd_item(self, now):
+        """The GTD today list's open item whose turn it is, as an item for the clock, or None."""
+        if not self.gtd_titles:
+            return None
+        title = self.gtd_titles[int(now // GTD_TURN_S) % len(self.gtd_titles)]
+        return {"id": "gtd", "kind": "gtd", "text": f"TO DO: {title}", "color": GTD_COLOR, "time": 0}
+
+    def listed(self, now):
+        """The unread list, and the GTD item."""
+        gtd = self.gtd_item(now) if self.gtd else None
+        return list(self.unread.items) + ([gtd] if gtd else [])
+
+    async def sync_loop(self):
+        """Keep the clock's messages in step with the unread list, act on its answers, and keep its time."""
+        while True:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.changed.wait(), POLL_S)
+            self.changed.clear()
+            if not (self.ready and self.connected):
+                continue
+            try:
+                if time.time() - self.time_set > TIME_EVERY_S:
+                    await self.set_time()
+            except Exception as e:
+                self.time_set = time.time() - TIME_EVERY_S + 60  # again in a minute; the messages don't wait
+                log.warning("%s: time set failed: %s", self.name, str(e) or type(e).__name__)
+            try:
+                await self.sync()
+                if self.owner:  # a mirror: the owner's sources move only the owner's ring
+                    await self._ring()
+            except ConnectionError:
+                continue
+            except Exception as e:
+                log.warning("%s: message sync failed: %s", self.name, str(e) or type(e).__name__)
+
+    async def sync(self):
+        """One look: what was answered, what's gone, what's wrong or missing on the clock. A press is acted
+        on last, so what's written while its act runs isn't counted against this look."""
+        now = time.time()
+        data = await self._read(MSG_CHR)
+        on_clock = set(data[1:1 + min(data[0], 4)])
+        pressed = self.new_answer(data)
+        entry = self.shown.get(pressed) if pressed else None
+        for mid in list(self.shown):  # gone from the clock: answered, or pushed out
+            if mid not in on_clock:
+                self.shown.pop(mid)
+                self.passing.pop(mid, None)
+        items = [i for i in wanted(self.listed(now), now)
+                 if not self.is_hidden(i) and not (entry and i["id"] == entry[0])]
+        want = {self.item_id(i): (i, message_bytes(self.item_id(i), rgb(i.get("color", "Lime")), NO_SOUND,
+                                                    unread.shown(i))) for i in items}
+        mono = time.monotonic()
+        for mid in sorted(on_clock):
+            shown = self.shown.get(mid)
+            stale = shown is None or (shown[0] is None and self.passing.get(mid, 0) <= mono) or \
+                (shown[0] is not None and (mid not in want or looks(want[mid][1]) != looks(shown[1])))
+            if stale:
+                await self._write(MSG_CHR, bytes([2, mid]))
+                self.shown.pop(mid, None)
+                self.passing.pop(mid, None)
+        for mid, (item, data) in want.items():
+            if mid not in self.shown:
+                await self._write(MSG_CHR, data)  # quietly: the source's own alert brings its sound
+                self.shown[mid] = (item["id"], data)
+        live = {i["id"] for i in self.listed(now)}
+        for item_id in [k for k in self.ids if k not in live]:  # forget items that left the list
+            self.ids.pop(item_id)
+            self.hidden.pop(item_id, None)
+        if entry:
+            await self.answered(entry, now)
+
+    def is_hidden(self, item):
+        was = self.hidden.get(item["id"])
+        if was is None:
+            return False
+        if was != item:   # it changed (a pickup came due, a text came again, the GTD item's turn passed)
+            self.hidden.pop(item["id"])
+            return False
+        return True
+
+    async def answered(self, entry, now):
+        """A press on the message that showed `entry` (item id or None, bytes)."""
+        item = next((i for i in self.listed(now) if i["id"] == entry[0]), None) if entry[0] else None
+        if item is None:
+            return  # a passing alert, or one already gone
+        self.ids.pop(item["id"], None)  # if it comes back, under a new id, so its next answer can't look like this one
+        action = press_action(item, now)
+        if action is None or self.act is None:
+            self.hidden[item["id"]] = dict(item)
+            log.info("%s: button: %s hidden until it changes", self.name, unread.shown(item))
+            return
+        try:
+            say = await self.act(self.owner or self, item, action)
+            log.info("%s: button: %s on %r: %s", self.name, action, unread.shown(item), say)
+        except Exception as e:
+            self.hidden[item["id"]] = dict(item)
+            log.warning("%s: button %s on %r failed: %s", self.name, action, unread.shown(item), e)
+
+    def hushed(self, now=None):
+        """Muted (or the clock it shows is), or in quiet hours: no sounds."""
+        start, end = self.quiet_hours
+        hour = time.localtime(now).tm_hour
+        return self.muted or bool(self.owner and self.owner.muted) or \
+            (start <= hour or hour < end if start > end else start <= hour < end)
+
+    def sound_of(self, fields):
+        return NO_SOUND if self.hushed() else sound_number(fields.get("sound", "Radar"))
+
+    async def to_front(self, item, sound):
+        """An item's message (again, if it's there): it comes to the front, with the sound."""
+        if not plain_text(unread.shown(item)):
+            return  # nothing the clock can draw
+        self.hidden.pop(item["id"], None)
+        mid = self.item_id(item)
+        data = message_bytes(mid, rgb(item.get("color", "Lime")), sound, unread.shown(item))
+        await self._write(MSG_CHR, data)
+        self.shown[mid] = (item["id"], bytes([1, mid, *data[2:5], NO_SOUND]) + data[6:])
+
+    async def passing_alert(self, fields):
+        """A message that goes by itself after TRANSIENT_S; or, when it's about an item that belongs on the
+        clock, that item's message brought to the front."""
+        color, sound = rgb(fields.get("color", "Lime")), self.sound_of(fields)
+        text = plain_text(fields.get("text", ""))
+        if not text:
+            return
+        now = time.time()
+        items = [i for i in wanted(self.listed(now), now) if about(i, text)]
+        if len(items) == 1:
+            await self.to_front(items[0], sound)
+            return
+        mid = self.new_id()
+        data = message_bytes(mid, color, sound, text)
+        await self._write(MSG_CHR, data)
+        self.shown[mid] = (None, data)
+        self.passing[mid] = time.monotonic() + TRANSIENT_S
+        asyncio.get_running_loop().call_later(TRANSIENT_S + 0.5, self.changed.set)
+
+    def echo(self, fields):
+        """An alert of the clock this one shows (glanced.Clock.echo), here too: in a task of its own, so the
+        owner's alert never waits on this clock or fails for it."""
+        if not (self.ready and self.connected):
+            return
+        task = asyncio.get_running_loop().create_task(self._echo({k: v for k, v in fields.items() if k != "strict"}))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _echo(self, fields):
+        try:
+            await self.passing_alert(fields)
+        except Exception as e:
+            log.info("%s: %r not shown here: %s", self.name, fields.get("text"), str(e) or type(e).__name__)
+
+    async def gtd_loop(self):
+        """Keep gtd_titles: Greg's GTD today list, read every GTD_EVERY_S."""
+        failed = None
+        while True:
+            try:
+                titles = await gtd_today()
+                if titles != self.gtd_titles:
+                    self.gtd_titles = titles
+                    self.changed.set()
+                failed = None
+            except Exception as e:  # the Pi away, gtd missing: keep the last list
+                why = str(e) or type(e).__name__
+                if why != failed:
+                    log.warning("%s: GTD list: %s", self.name, why)
+                failed = why
+            await asyncio.sleep(GTD_EVERY_S)
+
+    # --- what glanced and its sources call ----------------------------------------------------------
+    def check_fields(self, fields):
+        """Bad names fail before anything is stored, as on the stock clock."""
+        sound_number(fields.get("sound", "Radar"))
+        for key, enum in (("color", pb.Color), ("anim", pb.Animation)):
+            if key in fields and not any(k.lower() == str(fields[key]).lower() for k in enum.keys()):
+                raise ValueError(f"unknown value {fields[key]!r}; try --list")
+        if fields.get("priority", "high") not in ("low", "medium", "high", "highest", "critical"):
+            raise KeyError(fields["priority"])
+
+    async def alert(self, source, keep=False, flash=False, **fields):
+        """Show an alert; with keep, also add it to the unread list (even if the clock is offline), where
+        the same text again counts up the item already there. True once shown."""
+        self.check_fields(fields)
+        if keep:
+            item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
+            await self.to_front(item, self.sound_of(fields))
+        else:
+            await self.passing_alert(fields)
+        self.last_alert = time.time()
+        return True
+
+    async def notify(self, flash=False, quiet=None, **fields):
+        self.check_fields(fields)
+        await self.passing_alert(fields)
+        self.last_alert = time.time()
+        return True
+
+    async def show(self, data, flash=False, quiet=None):
+        raise RuntimeError("this clock takes no stock notices")
+
+    async def write(self, data, quiet=None):
+        raise RuntimeError("this clock takes no stock commands")
+
+    async def flash(self):
+        return  # no light flash on our firmware yet
+
+    def wake(self):
+        woken, self.woken = self.woken, asyncio.Event()
+        woken.set()
+        self.changed.set()
+
+    async def play(self, sound):
+        n = sound_number(sound)
+        if n != NO_SOUND:
+            await self._write(SOUND_CHR, bytes([n]))
+
+    async def countdown(self, due, owner, text):
+        for item in self.unread.items:
+            if item["id"] == owner:
+                item.update(ring_due=due, ring_text=plain_text(text)[:24] or "TIME")
+        self.unread._save()
+        await self.refresh_ring()
+
+    async def refresh_ring(self):
+        """Called on every change and from the sources' own loops: the messages and the timer looked at."""
+        self.changed.set()
+        await self._ring()
+
+    async def _ring(self):
+        """The firmware's timer runs the wanted countdown (a running staged timer first, else the soonest within
+        a day), or none."""
+        now = time.time()
+        wanted_ring = [i for i in self.unread.items if 0 < i.get("ring_due", 0) - now <= RING_MAX_S]
+        best = min(wanted_ring, key=lambda i: (not i.get("stages"), i["ring_due"]), default=None)
+        try:
+            if best is None:
+                if self.ring_unknown or (self.ring and self.ring[0] > now):
+                    await self._write(TIMERS_CHR, bytes([5]))
+                    self.ring, self.ring_unknown = None, False
+                return
+            if self.ring == (best["ring_due"], best["id"]) and not self.ring_unknown:
+                return
+            secs = max(1, round(best["ring_due"] - now))
+            await self._write(TIMERS_CHR, bytes([1]) + struct.pack("<I", secs))
+            self.ring, self.ring_unknown = (best["ring_due"], best["id"]), False
+        except ConnectionError:
+            pass  # put right on the next link (start_fresh)
+        except Exception as e:
+            log.warning("%s: countdown failed: %s", self.name, e)
+
+    # --- what the panel asks for that stock has and this clock hasn't -------------------------------
+    async def read_settings(self):
+        raise RuntimeError("this clock (our firmware) has none of stock's settings; it sets its own brightness")
+
+    async def update_settings(self, **_):
+        await self.read_settings()
+
+    async def read_state(self):
+        raise RuntimeError("this clock (our firmware) has no stock State")
+
+    # --- mute, as glanced.Clock ---------------------------------------------------------------------
+    def load_muted(self):
+        try:
+            return json.loads(self.mute_path.read_text()).get("muted") is True
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def set_muted(self, muted):
+        if not isinstance(muted, bool):
+            raise ValueError("mute must be true or false")
+        tmp = self.mute_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"muted": muted}))
+        tmp.replace(self.mute_path)
+        self.muted = muted

@@ -48,6 +48,7 @@ import schedulering
 import screens
 import screensaver
 import textwatch
+import zclock
 import unread
 from glance import CHAR, NOTIFY, PRIORITIES, build_notice, clock_text, enum_value
 import glance_pb2 as pb  # on sys.path via glance
@@ -156,6 +157,7 @@ class Clock:
     def __init__(self, name, addr):
         self.name = name
         self.addr = addr
+        self.mirrors = []  # clocks on our firmware that show what this one does (zclock.py)
         self.client = None
         self.lost = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -342,11 +344,17 @@ class Clock:
         """Send a notice (see show). quiet: the seconds the screens wait after it (write), and then they're woken
         (a marker's notices: short, and a start or finish changes what the status ring draws). True once sent."""
         data = self.notice(**fields)  # bad names fail before anything is sent
+        self.echo(fields)
         await self.show(data, flash, quiet)
         if quiet is not None:  # half a second after the wait ends, an earlier alert's longer one too
             ends_in = self.last_alert + statusring.QUIET_AFTER_S - time.time()
             asyncio.get_running_loop().call_later(max(0.0, ends_in) + 0.5, self.wake)
         return True
+
+    def echo(self, fields):
+        """The alert on the clocks that show this one's too (zclock.ZClock.echo: never waits, never fails)."""
+        for mirror in self.mirrors:
+            mirror.echo(fields)
 
     def wake(self):
         """End the screen loops' nap (statusring.nap), so they look at what belongs on the clock now."""
@@ -415,6 +423,7 @@ class Clock:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
             if item.get("count", 1) > 1:
                 data = self.notice(**{**fields, "text": unread.shown(item)})
+        self.echo({**fields, "text": unread.shown(item)} if keep else fields)
         await self.show(data, flash)
         return True
 
@@ -1128,6 +1137,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     if desk is not None:
         desk.act = act
+    for c in clocks.values():  # our firmware's side button answers what's on it as the pop-ups' buttons do
+        for z in [c] * (getattr(c, "kind", "") == zclock.ZClock.kind) + getattr(c, "mirrors", []):
+            z.act = act
 
     async def options(request):
         from glance import ICONS
@@ -1163,9 +1175,31 @@ async def supervised(label, start):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = config.load()
-    time_server = await start_time_server()  # keep a reference so it stays registered
+    stock = [n for n, c in cfg["clocks"].items() if c.get("kind", "glance") != zclock.ZClock.kind]
+    # stock clocks read our time from this server; our firmware's clocks are told it (zclock.py)
+    time_server = await start_time_server() if stock else None  # keep a reference so it stays registered
     clocks, tasks = {}, []
     for name, c in cfg["clocks"].items():
+        if c.get("kind", "glance") == zclock.ZClock.kind:
+            clock = clocks[name] = zclock.ZClock(name, c["address"], c.get("quiet_hours", zclock.QUIET_HOURS))
+            clock.nudges = nudges.Settings(name, c.get("nudges"))
+            clock.screens = screens.Screens(name, c)  # the panel reads them; this clock doesn't draw them
+            clock.calendars = calendars.Calendars(name, c)
+            clock.message = ringwords.Message(name)
+            watchers = {"connection": clock.keep_connected, "messages": clock.sync_loop,
+                        "pickups": lambda clock=clock: pickups.watch(clock),
+                        "nudges": lambda clock=clock: nudges.watch(clock),
+                        "calendar": lambda clock=clock: calwatch.watch(clock)}
+            if "mail" in c:
+                watchers["mail"] = lambda clock=clock, c=c: mailwatch.watch(clock, c["mail"])
+            if "texts" in c:
+                watchers["texts"] = lambda clock=clock, c=c: textwatch.watch(clock, c["texts"])
+            if c.get("gtd"):
+                watchers["gtd"] = clock.gtd_loop
+            if not tasks and cfg.get("shop_app", {}).get("url"):
+                watchers["followups"] = lambda clock=clock: shopapp.watch_followups(clock, cfg["shop_app"])
+            tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
+            continue
         clock = clocks[name] = Clock(name, c["address"])
         clock.nudges = nudges.Settings(name, c.get("nudges"))
         clock.screens = screens.Screens(name, c)
@@ -1195,15 +1229,30 @@ async def main():
         if not tasks and cfg.get("shop_app", {}).get("url"):  # follow-up nags go to the first clock
             watchers["followups"] = lambda clock=clock: shopapp.watch_followups(clock, cfg["shop_app"])
         tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
+    mirrors = []  # clocks on our firmware that show another clock's list and alerts (zclock.py)
+    for name, m in (cfg.get("mirrors") or {}).items():
+        owner = clocks.get(m.get("of") or next(iter(clocks)))
+        if not m.get("address") or name in clocks or not isinstance(owner, Clock):
+            log.warning("mirrors.%s needs an address, a name no clock has, and a stock clock as its 'of'; left off", name)
+            continue
+        mirror = zclock.ZClock(name, m["address"], m.get("quiet_hours", zclock.QUIET_HOURS), owner=owner, gtd=m.get("gtd"))
+        owner.mirrors.append(mirror)
+        mirrors.append(mirror)
+        watchers = {"connection": mirror.keep_connected, "messages": mirror.sync_loop}
+        if mirror.gtd:
+            watchers["gtd"] = mirror.gtd_loop
+        tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
+        log.info("%s shows the %s clock", name, owner.name)
     checks = checkins.Checkins(cfg.get("checkins", []), clocks)  # daily check-ins, across all clocks; set on the panel too
     tasks.append(asyncio.create_task(supervised("check-ins", lambda: checkins.watch(checks))))
     if cfg.get("shop_app", {}).get("url"):  # pickups both ways with the shop app, across all clocks
         tasks.append(asyncio.create_task(supervised("pickup sync", lambda: pickupsync.watch(clocks, cfg["shop_app"]["url"]))))
     if cfg.get("desktop", {}).get("popups", True):  # what comes to the clocks pops up on this desktop too, with buttons
         desktop.desk = desktop.Desk(clocks)
+        desktop.desk.linked.update((m.name, m) for m in mirrors)
         tasks.append(asyncio.create_task(supervised("desktop", desktop.desk.run)))
         tasks += [asyncio.create_task(supervised(f"{name} link warning", lambda clock=clock: desktop.watch_link(clock)))
-                  for name, clock in clocks.items()]
+                  for name, clock in [*clocks.items(), *((m.name, m) for m in mirrors)]]
     runner = web.AppRunner(make_app(clocks, cfg.get("shop_app", {}).get("url"), checks, desktop.desk))
     await runner.setup()
     port = cfg.get("port", 8740)
