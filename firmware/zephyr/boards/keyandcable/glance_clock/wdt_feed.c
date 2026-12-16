@@ -3,10 +3,12 @@
  * The stock firmware leaves the WDT running (about 0.6 s, RREN = 1); it survives a soft reset and
  * can't be stopped or reconfigured, only fed. A watchdog reset stops it, so a missed feed costs
  * one reset, not a loop. Fed once at the earliest init, then every 100 ms from a kernel timer
- * (interrupt context, so it also runs during MCUboot's signature check).
+ * (interrupt context, so it also runs during MCUboot's signature check). The app can hold the
+ * timer's feed back by overriding glance_wdt_may_feed (app/src/health.c: a heartbeat).
  */
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
+#include <stdbool.h>
 #include <nrfx.h>
 
 #define WDT_RELOAD 0x6E524635u
@@ -31,10 +33,17 @@ static int glance_wdt_early(void)
 }
 SYS_INIT(glance_wdt_early, EARLY, 0);
 
+__weak bool glance_wdt_may_feed(void)
+{
+	return true;
+}
+
 static void glance_wdt_timer_fn(struct k_timer *t)
 {
 	ARG_UNUSED(t);
-	glance_wdt_feed();
+	if (glance_wdt_may_feed()) {
+		glance_wdt_feed();
+	}
 }
 K_TIMER_DEFINE(glance_wdt_timer, glance_wdt_timer_fn, NULL);
 

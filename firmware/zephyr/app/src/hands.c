@@ -11,9 +11,9 @@
  * No homing yet: stock's IR sensor (emitter P0.14, receiver P0.31) didn't show a home mark on the
  * bench, and its emitter switched on during steps stopped the motor. So the position is set by
  * hand: write where the hands point now (minutes past 12:00, 0..719) to the hands characteristic,
- * e.g. glance_hands.py 12:00. The position lives in RAM that survives a reset but not a power
- * loss, nor (probably) an update, since MCUboot uses that RAM too: a checked copy, so a lost
- * position reads as unknown and the hands wait to be told again.
+ * e.g. glance_hands.py 12:00. The position lives in retained RAM (retained.h): it survives a reset
+ * and an update, not a power loss; a checked copy, so a lost position reads as unknown and the
+ * hands wait to be told again.
  *
  * The hands run forward only. When they're ahead of the time by under 15 minutes they wait;
  * otherwise they run forward round to it without pause (at most 12960 steps, about 15 minutes),
@@ -30,6 +30,7 @@
 #include <zephyr/bluetooth/uuid.h>
 #include <nrfx.h>
 #include "face.h"
+#include "retained.h"
 
 #define PIN_COIL_A 28
 #define PIN_COIL_B 30
@@ -45,27 +46,22 @@
 				(GPIO_PIN_CNF_INPUT_Disconnect << GPIO_PIN_CNF_INPUT_Pos) | \
 				(GPIO_PIN_CNF_DRIVE_H0H1 << GPIO_PIN_CNF_DRIVE_Pos))
 
-/* Survives a reset. pos is in steps from 12:00, 0..12959. */
+/* In retained RAM: the position in steps from 12:00, 0..12959. */
 #define POS_MAGIC 0x48414E44u
-struct hands_rec {
-	uint32_t magic;
-	uint32_t pos;
-	uint32_t check;            /* ~pos */
-};
-static __noinit struct hands_rec rec;
+#define R RETAINED
 /* Which coil end the next pulse drives, kept apart from pos so setting the hands doesn't change it:
  * a pulse with the same polarity as the last one doesn't move a Lavet motor. Flipped before each
  * pulse, so a reset mid-pulse can't repeat it. Only the hands thread touches it. */
 #define COIL_MARK 0xC0110000u
-static __noinit uint32_t coil_next;
 static struct k_spinlock lock;
 static atomic_t stepping;
 
 static uint32_t pos_get(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
-	uint32_t p = (rec.magic == POS_MAGIC && rec.check == ~rec.pos && rec.pos < STEPS_12H) ?
-		     rec.pos : UNKNOWN;
+	uint32_t pos = R->hands_pos;
+	uint32_t p = (R->hands_magic == POS_MAGIC && R->hands_check == ~pos && pos < STEPS_12H) ?
+		     pos : UNKNOWN;
 
 	k_spin_unlock(&lock, key);
 	return p;
@@ -75,9 +71,9 @@ static void pos_set(uint32_t p)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
 
-	rec.pos = p;
-	rec.check = ~p;
-	rec.magic = POS_MAGIC;
+	R->hands_pos = p;
+	R->hands_check = ~p;
+	R->hands_magic = POS_MAGIC;
 	k_spin_unlock(&lock, key);
 }
 
@@ -99,9 +95,10 @@ static void coils_off(void)
 
 static void step_once(void)
 {
-	uint32_t c = (coil_next & ~1u) == COIL_MARK ? coil_next & 1u : 0u;
+	uint32_t cn = R->coil_next;
+	uint32_t c = (cn & ~1u) == COIL_MARK ? cn & 1u : 0u;
 
-	coil_next = COIL_MARK | (c ^ 1u);
+	R->coil_next = COIL_MARK | (c ^ 1u);
 	NRF_P0->OUTSET = 1u << (c ? PIN_COIL_B : PIN_COIL_A);
 	k_msleep(PULSE_MS);
 	coils_off();
@@ -158,9 +155,11 @@ static void hands_thread(void *a, void *b, void *c)
 		/* Only count it if nobody re-set the position meanwhile. */
 		k_spinlock_key_t key = k_spin_lock(&lock);
 
-		if (rec.magic == POS_MAGIC && rec.pos == p) {
-			rec.pos = (p + 1) % STEPS_12H;
-			rec.check = ~rec.pos;
+		if (R->hands_magic == POS_MAGIC && R->hands_pos == p) {
+			uint32_t n = (p + 1) % STEPS_12H;
+
+			R->hands_pos = n;
+			R->hands_check = ~n;
 		}
 		k_spin_unlock(&lock, key);
 	}

@@ -1,12 +1,15 @@
 /*
  * Glance Clock, first Zephyr app: proves the board file on the family clock.
  * - The stock watchdog is fed by the board itself (boards/.../wdt_feed.c), in MCUboot and here.
- * - Three beeps at start, one per side-button press (stock's sound path, as firmware/hello v2+).
+ * - Three beeps at start, one per side-button press (sound.c, stock's sound path); stock's WAV
+ *   sounds play from the external flash, and an hourly chime if one is set (glance_sound.py).
  * - Checks the external flash answers with its JEDEC ID and reads its first bytes (read only).
  * - Logs over RTT: reset reason, the 32 kHz clock source, uptime every 10 s.
- * - Bluetooth: advertises as "Glance Z" and takes firmware updates over SMP (mcumgr); MCUboot
- *   checks our signature. A new image runs once as a test and stays only if it confirms itself,
- *   which this app does once Bluetooth is up (otherwise MCUboot swaps the old one back).
+ * - Bluetooth: advertises as "Glance Z" and takes firmware updates over SMP (mcumgr, or
+ *   glance_update.py); MCUboot checks our signature. A new image runs once as a test and stays
+ *   only if it confirms itself, which this app does after a minute with Bluetooth up and the
+ *   heartbeat fresh; unconfirmed at 2 minutes, it resets and MCUboot swaps the old one back
+ *   (health.c, which also runs the watchdog).
  * - The LED display shows a first clock face (face.c); the side button turns it off and on.
  *   Set the time over Bluetooth with glance_settime.py.
  * - The hands step to the time (hands.c), once told where they point with glance_hands.py.
@@ -25,6 +28,8 @@
 #include <nrfx.h>
 #include "display.h"
 #include "face.h"
+#include "sound.h"
+#include "health.h"
 
 /* --- boot record: survives a reset (not a power loss), so the next boot can tell how far the last
  * one got. RESETREAS is read at the earliest init, before anything else can clear it. */
@@ -59,84 +64,6 @@ static int boot_rec_early(void)
 	return 0;
 }
 SYS_INIT(boot_rec_early, EARLY, 1);
-
-/* --- sound ------------------------------------------------------------------------------------- */
-#define PIN_SPEAKER 9
-#define PIN_PWM1 13
-#define TOP 64
-#define AMPLITUDE 16
-#define HOLD 62
-
-static const struct gpio_dt_spec amp_en = GPIO_DT_SPEC_GET(DT_NODELABEL(amp_enable), gpios);
-static const struct gpio_dt_spec snd_on = GPIO_DT_SPEC_GET(DT_NODELABEL(sound_on), gpios);
-static uint16_t tone[2] __aligned(4) = { TOP / 2 + AMPLITUDE, TOP / 2 - AMPLITUDE };
-static uint16_t pwm1_value[1] __aligned(4) = { 0x0178 };
-static K_MUTEX_DEFINE(sound_lock);
-
-static int sound_init(void)
-{
-	if (!gpio_is_ready_dt(&amp_en) || !gpio_is_ready_dt(&snd_on)) {
-		return -ENODEV;
-	}
-	gpio_pin_configure_dt(&amp_en, GPIO_OUTPUT_INACTIVE);
-	gpio_pin_configure_dt(&snd_on, GPIO_OUTPUT_ACTIVE);
-
-	/* PWM1 on P0.13, inverted pin (idle high), as stock leaves it after a sound. */
-	NRF_P0->OUTSET = 1u << PIN_PWM1;
-	NRF_P0->PIN_CNF[PIN_PWM1] = 3;
-	NRF_PWM1->PSEL.OUT[0] = PIN_PWM1;
-	NRF_PWM1->ENABLE = 1;
-	NRF_PWM1->MODE = 0;
-	NRF_PWM1->PRESCALER = 0;
-	NRF_PWM1->COUNTERTOP = 1023;
-	NRF_PWM1->DECODER = 0;
-	NRF_PWM1->SEQ[0].PTR = (uint32_t)pwm1_value;
-	NRF_PWM1->SEQ[0].CNT = 1;
-	NRF_PWM1->SEQ[0].REFRESH = 0;
-	NRF_PWM1->SEQ[0].ENDDELAY = 0;
-	NRF_PWM1->LOOP = 0;
-	NRF_PWM1->SHORTS = 0;
-	NRF_PWM1->TASKS_SEQSTART[0] = 1;
-
-	NRF_P0->OUTCLR = 1u << PIN_SPEAKER;
-	NRF_P0->PIN_CNF[PIN_SPEAKER] = 3;
-	return 0;
-}
-
-/* About 2 kHz for `ms` milliseconds (each PWM loop is two tone periods, about 1 ms). */
-static void beep(uint32_t ms)
-{
-	k_mutex_lock(&sound_lock, K_FOREVER);
-	gpio_pin_set_dt(&amp_en, 1);
-	k_msleep(5);
-	NRF_PWM0->PSEL.OUT[0] = PIN_SPEAKER;
-	NRF_PWM0->ENABLE = 1;
-	NRF_PWM0->MODE = 0;
-	NRF_PWM0->PRESCALER = 0;
-	NRF_PWM0->COUNTERTOP = TOP;
-	NRF_PWM0->DECODER = 0;
-	for (int n = 0; n < 2; n++) {
-		NRF_PWM0->SEQ[n].PTR = (uint32_t)tone;
-		NRF_PWM0->SEQ[n].CNT = 2;
-		NRF_PWM0->SEQ[n].REFRESH = HOLD - 1;
-		NRF_PWM0->SEQ[n].ENDDELAY = 0;
-	}
-	NRF_PWM0->LOOP = ms;
-	NRF_PWM0->SHORTS = PWM_SHORTS_LOOPSDONE_STOP_Msk;
-	NRF_PWM0->EVENTS_LOOPSDONE = 0;
-	NRF_PWM0->EVENTS_STOPPED = 0;
-	NRF_PWM0->TASKS_SEQSTART[0] = 1;
-	int64_t end = k_uptime_get() + ms + 100;
-	while (!NRF_PWM0->EVENTS_STOPPED && k_uptime_get() < end) {
-		k_msleep(1);
-	}
-	NRF_PWM0->TASKS_STOP = 1;
-	NRF_PWM0->ENABLE = 0;
-	NRF_PWM0->PSEL.OUT[0] = 0xFFFFFFFFu;
-	NRF_P0->OUTCLR = 1u << PIN_SPEAKER;
-	gpio_pin_set_dt(&amp_en, 0);
-	k_mutex_unlock(&sound_lock);
-}
 
 /* --- side button (gpio-keys debounces it) -------------------------------------------------------- */
 static atomic_t presses;
@@ -297,22 +224,17 @@ int main(void)
 	ext_flash_check();
 	rec.stage = 4;
 
-	/* Keep this image only once it advertises, so an update can always be retried. */
-	if (bluetooth_start() == 0) {
-		bool was = boot_is_img_confirmed();
+	/* Keep a new image only once it has run a minute with Bluetooth up (below), so an update can
+	 * always be retried; health.c resets an image still unconfirmed at 2 minutes. */
+	bool bt_up = bluetooth_start() == 0;
+	bool confirmed = boot_is_img_confirmed();
 
-		rec.stage = 5;
-		printk("bluetooth up; image %s\n", was ? "confirmed" : "on test, confirming");
-		if (!was) {
-			rec.confirm_rc = boot_write_img_confirmed();
-		}
-		rec.stage = 6;
-		if (!was && rec.confirm_rc == 0) {
-			printk("image confirmed: MCUboot keeps it\n");
-		} else {
-			printk("image %s\n", was ? "already confirmed" : "NOT confirmed");
-		}
+	rec.stage = 5;
+	if (confirmed) {
+		health_confirmed();
 	}
+	printk("bluetooth %s; image %s\n", bt_up ? "up" : "FAILED",
+	       confirmed ? "confirmed" : "on test, confirms after a healthy minute");
 
 	/* LED bus: blanked, then driven by hand over SWD through the probe mailbox (display.c). */
 	int derr = display_init();
@@ -322,10 +244,22 @@ int main(void)
 	display_probe_start();
 
 	rec.stage = 7;
-	for (;;) {
-		k_msleep(10000);
-		printk("up %lld s, %ld presses, LFCLKSTAT 0x%x\n", k_uptime_get() / 1000,
-		       (long)atomic_get(&presses), NRF_CLOCK->LFCLKSTAT);
+	for (int n = 1;; n++) {
+		k_msleep(1000);
+		if (!confirmed && bt_up && k_uptime_get() >= 60 * 1000 && health_ok()) {
+			rec.confirm_rc = boot_write_img_confirmed();
+			confirmed = rec.confirm_rc == 0;
+			if (confirmed) {
+				health_confirmed();
+			}
+			rec.stage = 6;
+			printk("image %s (%d)\n", confirmed ? "confirmed: MCUboot keeps it" :
+			       "NOT confirmed", rec.confirm_rc);
+		}
+		if (n % 10 == 0) {
+			printk("up %lld s, %ld presses, LFCLKSTAT 0x%x\n", k_uptime_get() / 1000,
+			       (long)atomic_get(&presses), NRF_CLOCK->LFCLKSTAT);
+		}
 	}
 	return 0;
 }

@@ -72,6 +72,12 @@
 	status = "okay";
 };
 
+/* The top 256 bytes of RAM stay out of every image, MCUboot's and the app's, so what the app keeps
+ * there survives a reset and an update (app/src/retained.h). */
+&sram0 {
+	reg = <0x20000000 0xff00>;
+};
+
 /* SPIM1 to the external flash: an Adesto part, JEDEC ID 1F 86 01, 2 MB (read 2026-12-15).
  * It holds stock's sounds and pictures: backed up in ~/glance-clock-swd/2026-12-15-family-extflash. */
 &spi1 {

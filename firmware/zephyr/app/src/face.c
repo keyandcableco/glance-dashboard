@@ -5,7 +5,11 @@
  * - Ring 1: a cyan minute hand. Inner ring: an amber hour hand.
  * The time comes over Bluetooth: write 6 bytes to the time characteristic, unix seconds (uint32,
  * little endian) then the UTC offset in minutes (int16), e.g. with glance_settime.py. The 32 kHz
- * crystal keeps it; a reset loses it. No pairing needed, like SMP here: fine on the bench.
+ * crystal keeps it. It's saved once a second in retained RAM and taken back at boot, so a reset or
+ * an update keeps it, behind by however long the reset took (a second or two; longer after an
+ * update's swap) until it's set again. A power loss loses it. No pairing needed, like SMP here:
+ * fine on the bench.
+ * The hour-number LEDs light with the face (NUMBERS_LEVEL, through PWM1 in sound.c).
  * The face turns itself off after 10 minutes (battery); the side button turns it on again.
  */
 #include <zephyr/kernel.h>
@@ -16,6 +20,9 @@
 #include <zephyr/bluetooth/uuid.h>
 #include "display.h"
 #include "face.h"
+#include "retained.h"
+#include "sound.h"
+#include <zephyr/init.h>
 
 /* --- time ----------------------------------------------------------------------------------- */
 static int64_t unix_ms_at_boot;        /* 0 = not set */
@@ -37,6 +44,53 @@ bool face_local_time(uint32_t *sec_of_day)
 	*sec_of_day = (uint32_t)(((t % 86400) + 86400) % 86400);
 	return true;
 }
+
+/* --- kept through a reset ------------------------------------------------------------------- */
+#define TIME_MAGIC 0x54494D45u
+#define R RETAINED
+
+static uint32_t time_check(uint32_t s, uint32_t ms, int32_t off)
+{
+	return ~(s ^ (ms << 20) ^ (uint32_t)off ^ TIME_MAGIC);
+}
+
+static void time_save(struct k_timer *t)
+{
+	ARG_UNUSED(t);
+	k_spinlock_key_t key = k_spin_lock(&time_lock);
+	int64_t base = unix_ms_at_boot;
+	int16_t off = utc_offset_min;
+
+	if (base) {
+		int64_t now = base + k_uptime_get();
+		uint32_t s = (uint32_t)(now / 1000), ms = (uint32_t)(now % 1000);
+
+		R->time_magic = 0;          /* not valid while half written */
+		R->time_unix_s = s;
+		R->time_ms = ms;
+		R->time_utc_offset_min = off;
+		R->time_check = time_check(s, ms, off);
+		R->time_magic = TIME_MAGIC;
+	}
+	k_spin_unlock(&time_lock, key);
+}
+static K_TIMER_DEFINE(time_save_timer, time_save, NULL);
+
+static int time_restore(void)
+{
+	uint32_t s = R->time_unix_s, ms = R->time_ms;
+	int32_t off = R->time_utc_offset_min;
+
+	if (R->time_magic == TIME_MAGIC && R->time_check == time_check(s, ms, off) &&
+	    s >= 1700000000u && ms < 1000 && off >= -14 * 60 && off <= 14 * 60) {
+		unix_ms_at_boot = (int64_t)s * 1000 + ms - k_uptime_get();
+		utc_offset_min = (int16_t)off;
+		printk("time restored from before the reset: %u (behind by the reset's length)\n", s);
+	}
+	k_timer_start(&time_save_timer, K_SECONDS(1), K_SECONDS(1));
+	return 0;
+}
+SYS_INIT(time_restore, APPLICATION, 90);
 
 /* Time service: 3c0a1f00-6d2e-4b8a-9c1d-5e7f8a9b0c1d, characteristic ...1f01... */
 #define TIME_SVC_UUID BT_UUID_128_ENCODE(0x3c0a1f00, 0x6d2e, 0x4b8a, 0x9c1d, 0x5e7f8a9b0c1d)
@@ -63,6 +117,7 @@ static ssize_t time_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 	unix_ms_at_boot = (int64_t)unix_s * 1000 - k_uptime_get();
 	utc_offset_min = off;
 	k_spin_unlock(&time_lock, key);
+	time_save(NULL);
 	printk("time set: %u, UTC offset %d min\n", unix_s, off);
 	return len;
 }
@@ -102,6 +157,7 @@ static const uint8_t dash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
 static bool face_on;
 static int64_t face_on_since;
 #define FACE_ON_MS (10 * 60 * 1000)
+#define NUMBERS_LEVEL 300              /* per mille */
 
 /* Glyphs, always hh:mm cells: d >= 0 a digit, -1 a dash, -2 the colon, -3 a dark colon, -4 a
  * blank digit cell (the tens of a 1-digit hour), so nothing moves when the hour changes. */
@@ -233,6 +289,7 @@ int face_start(void)
 
 	face_on = err == 0;
 	face_on_since = k_uptime_get();
+	numbers_set(face_on ? NUMBERS_LEVEL : 0);
 	if (face_on) {
 		k_work_reschedule(&face_work, K_MSEC(100));
 	}
@@ -244,6 +301,7 @@ void face_stop(void)
 	face_on = false;
 	k_work_cancel_delayable(&face_work);
 	display_scan_stop();
+	numbers_set(0);
 }
 
 void face_toggle(void)
