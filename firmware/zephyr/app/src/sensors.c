@@ -2,11 +2,15 @@
  * What the board can sense, read every 2 s: the four analog inputs stock samples (SAADC), and the
  * digital inputs stock sets up beside them. From stock's code (1.6.7, 0x23dd4): P0.27 is driven
  * low as the ADC starts (likely a sensor or divider's low side), P0.11 and P0.12 are inputs with
- * pull-ups (likely the charger's CHG and PG, low = active), P0.29 an input. Stock samples VDD-AIN1
- * (P0.03), VDD/2, AIN0 (P0.02) and AIN2 (P0.04). Here each is read plainly (single-ended, gain
- * 1/6: 0..3.6 V) and shown over Bluetooth (glance_sensors.py). AIN2 is the light sensor (found
+ * pull-ups (the charger's power-good and charging lines, low = active), P0.29 an input. Stock
+ * samples VDD-AIN1 (P0.03), VDD/2, AIN0 (P0.02) and AIN2 (P0.04). Here each is read plainly
+ * (single-ended, gain 1/6: 0..3.6 V) and shown over Bluetooth (glance_sensors.py). AIN2 is the
+ * light sensor (found
  * 2026-12-15: about 117 mV under a lamp, 34 mV with the front covered); its average over about
- * 15 s sets the brightness (face.c). AIN0 (about 6 mV) and AIN1 (about 2965 mV) are still unknown.
+ * 15 s sets the brightness (face.c). Unplugging the family clock (2026-12-15) showed P0.11 is power
+ * good (low while USB power is in), P0.12 charging (low while it charges) and AIN0 the charge
+ * current (about 460 mV as a charge starts, falling as it tops off; 0 when full or unplugged).
+ * AIN1 is likely the battery through a divider (3010 mV charging, 2973 on battery); not scaled yet.
  *
  * Sensors service 3c0a1f40-..., characteristic ...1f41..., read 11 bytes: AIN0, AIN1, AIN2 and VDD
  * in mV (uint16 each, little endian), the inputs (bit 0 = P0.11, 1 = P0.12, 2 = P0.29, 3 = the
@@ -113,7 +117,7 @@ bool sensors_plugged(void)
 	struct sensors s;
 
 	sensors_get(&s);
-	/* CHG or PG low: input power is there (only seen low with power in; to be checked) */
+	/* PG (P0.11) or CHG (P0.12) low: USB power is in (checked by unplugging, 2026-12-15) */
 	return s.reads && (s.inputs & 3) != 3;
 }
 
