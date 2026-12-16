@@ -201,6 +201,9 @@ static const uint8_t digits[10][5] = {
 static const uint8_t dash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
 #define COLON 0x36
 
+/* This tick's matrix, sent to the display once at the end of face_draw: drawn straight to the
+   display, the time or a message showed for the few ms before a show's name replaced it. */
+static uint8_t matrix[32];
 
 /* Glyphs, always hh:mm cells: d >= 0 a digit, -1 a dash, -2 the colon, -3 a dark colon, -4 a
  * blank digit cell (the tens of a 1-digit hour), so nothing moves when the hour changes. */
@@ -225,7 +228,7 @@ static void draw_text(const int *g, int n)
 		}
 		x++;
 	}
-	display_set_columns(cols);
+	memcpy(matrix, cols, sizeof(matrix));
 }
 
 
@@ -384,7 +387,7 @@ static void draw_message(const struct message *m, int off)
 		}
 		x++;
 	}
-	display_set_columns(cols);
+	memcpy(matrix, cols, sizeof(matrix));
 }
 
 /* A show's name on the matrix: centred, or scrolling when it's too wide. */
@@ -614,6 +617,7 @@ static bool face_draw(void)
 	if (label && !rang) {
 		draw_label(label, up);
 	}
+	display_set_columns(matrix);   /* once, when it's settled: the scan shows any write at once */
 	for (unsigned int r = 0; r < 4; r++) {
 		for (unsigned int i = 0; i < 48; i++) {
 			display_set_ring(r, i, rings[r][i][0], rings[r][i][1], rings[r][i][2]);

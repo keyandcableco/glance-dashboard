@@ -188,25 +188,26 @@ static void rainbow(int64_t t, uint8_t rings[4][48][3])
 /* --- 2 Fire --- */
 static uint8_t heat[4][48];
 
+/* Black, dark red, red, orange, amber. No yellow or white: on this clock's LEDs (green the
+   strongest, as with stock's colours) yellow shows green and white shows blue. */
 static void heat_colour(int h, uint8_t *c)
 {
-	int t = h * 191 / 255, ramp = (t & 63) << 2;
-
-	c[0] = t > 63 ? 255 : ramp;
-	c[1] = t > 127 ? 255 : t > 63 ? ramp : 0;
-	c[2] = t > 127 ? ramp : 0;
+	c[0] = h < 96 ? h * 255 / 96 : 255;
+	c[1] = h < 96 ? 0 : (h - 96) * 130 / 159;
+	c[2] = 0;
 }
 
 static void fire(uint8_t rings[4][48][3])
 {
-	static const uint8_t cool[4] = {18, 34, 52, 80};
+	static const uint8_t cool[4] = {40, 26, 32, 44};   /* tuned in a simulation: the outer ring
+							      averages a third of full heat, flaring often */
 	uint8_t next[4][48];
 
 	for (unsigned int i = 0; i < 48; i++) {
 		int h = heat[0][i] - rnd_in(0, cool[0]);
 
-		if (rnd() % 100 < 35) {
-			h += rnd_in(70, 190);
+		if (rnd() % 100 < 15) {
+			h += rnd_in(60, 160);
 		}
 		next[0][i] = CLAMP(h, 0, 255);
 		for (unsigned int r = 1; r < 4; r++) {   /* rises inward from the ring outside it */
