@@ -1,7 +1,8 @@
 # glance-dashboard
 
 A cloudless bridge that brings the Glance Clock (a smart wall clock whose company and app are gone) back to life as a
-workshop dashboard, on its **stock firmware**, over Bluetooth LE. No app, no cloud account.
+workshop dashboard, on its **stock firmware**, over Bluetooth LE. No app, no cloud account. (We've since
+written [firmware of our own](#our-own-firmware-for-the-clock-experimental) for it too.)
 
 It turns the clock into the thing it was always meant to be: a glanceable display for what needs
 you right now, and a nudge out of hyperfocus when time's running out.
@@ -303,13 +304,50 @@ The full reference, with every command, error code and setting found so far, is 
 - A short-lived second BLE client to the same clock (a one-off script like `set_setting.py`) drops the
   bridge's link when it disconnects; the bridge reconnects within seconds.
 
+## Our own firmware for the clock (experimental)
+
+Since December 2026 one of our clocks runs firmware we wrote ourselves in place of Glance's, and it's now
+our shop clock. It's in `firmware/zephyr`: a Zephyr app (nRF Connect SDK v3.4.3) with MCUboot. After the
+first install over SWD, updates go over Bluetooth (`firmware/zephyr/glance_update.py`), and an update that
+doesn't start rolls back. It draws the time on the matrix, the four rings and the hour numbers, steps the
+hands, and plays the clock's own sounds. `glanced` drives it through `zclock.py`, which adds timers,
+messages, words and light shows on the rings, the agenda, the weather ring and Claude's session lights.
+
+**Read all of this before trying it on your clock.**
+
+- **It replaces Glance's firmware, and Glance is gone.** The only way back is a backup you make first:
+  the chip's flash (`glance_swd.py dump`, then `glance_flash.py restore` puts it back) *and* the 2 MB
+  external flash (`glance_flash.py extdump`). The external flash holds the clock's sounds and its per-LED
+  factory colour settings, which this firmware reads, and this firmware uses its first 436 KB
+  (0x0-0x6D000) for updates. Putting the external flash back isn't scripted yet. Keep your backups to
+  yourself: they're Glance's code.
+- **You have to open the clock** and wire an SWD probe to header XP1 (see `SWD.md`). Any CMSIS-DAP
+  probe should do: a Raspberry Pi Debug Probe, or a Pico running Raspberry Pi's debugprobe firmware
+  (ours is an RP2350 board running it). It's only been tried on hardware 6.1 boards
+  ("glance 2018.04.13 v6.1"), and only one clock runs it.
+- **The scripts are written for our clocks.** `glance_flash.py` refuses any chip but our family clock
+  (by its Bluetooth address in `config.toml`), and `build.sh` signs with our key, which isn't in this
+  repo. To try it you'd make your own MCUboot signing key and change that check. We don't publish
+  prebuilt images.
+- **It does what our shop needs**, not everything the stock firmware did, and it can't take Glance's
+  own app or packages.
+- **The LEDs are kept within what the stock firmware drove them at**, using each clock's own factory
+  settings. Drive them harder at your own risk: the LED drivers can't report overheating.
+
+No warranty, as the license says. Questions and reports are welcome as issues.
+
 ## Files
 
 `glanced.py` the bridge · `glance.py` protocol helpers + one-shot CLI · `config.py` · `mailwatch.py`,
 `textwatch.py`, `calwatch.py` sources · `pickups.py` timers/pickups/stops · `marker.py` started markers and the time log · `unread.py` · `nudges.py` ·
 `notes.py` · `desktop.py` desktop pop-ups · `losttime.py` a clock's lost time · `statusring.py` (and the light flash) · `schedulering.py` · `forecast.py` · `animscreen.py` · `screensaver.py` · `claudeface.py` Claude's face · `screens.py` · `calendars.py` · `ringwords.py` words on the rings · `shopapp.py` optional shop app · `brain.py` Haiku · `clockvoice.py` voice front end · `panel.html` · `pickup` and `dropoff` CLIs ·
-`set_setting.py` · `glance_dfu.py` firmware update · `contrib/` · `PROTOCOL.md` the protocol reference
+`set_setting.py` · `glance_dfu.py` firmware update · `repair_stock_clock.py` re-pair after a hang · `contrib/` · `PROTOCOL.md` the protocol reference ·
+own firmware: `firmware/zephyr/` (the app, board files, `build.sh`, its scripts), `zclock.py` · `zrings.py` · `zshows.py` the bridge's side,
+`glance_swd.py` · `glance_flash.py` · `SWD.md` reading and writing the chip
 
 ## License
 
 MIT (see `LICENSE`). `glance/glance.proto` is based on Hypfer's `Glance.proto`, released under the WTFPL.
+The firmware builds on Zephyr (Apache 2.0) and Nordic's nRF Connect SDK (its own licenses, which
+allow use with Nordic chips such as the clock's nRF52832). Neither is copied here: `build.sh` builds
+against your own install. No Glance code or data is in this repo.
