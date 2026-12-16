@@ -348,6 +348,7 @@
         <li><span class="fg" id="gCount"></span><span id="fCount">No countdown</span></li>
         <li><span class="fg" id="gNudge"></span><span id="fNudge">Nudges</span></li>
         <li><span class="fg" id="gQuiet"></span><span id="fQuiet">Quiet hours</span></li>
+        <li id="liPower" hidden><span class="fg" id="gPower"></span><span id="fPower">Power</span></li>
       </ul>
     </div>
   </section>
@@ -579,6 +580,10 @@
           <label class="tog"><input type="checkbox" class="switch" id="dnd"> Quiet hours</label>
           <label class="tog"><input type="checkbox" class="switch" id="mute"> Mute alerts (takes effect at once)</label>
         </div>
+        <label class="field" id="volRow" hidden style="color:var(--ink);margin-top:8px">
+          <span class="bright">Volume <output id="vval"></output></span>
+          <input type="range" id="volume" min="0" max="100" step="5">
+        </label>
         <div class="quiet">
           <svg id="quietDial" viewBox="-40 -40 80 80" aria-hidden="true"></svg>
           <div class="fields">
@@ -586,7 +591,7 @@
             <label class="field">Quiet until (hour) <input type="number" id="dndTill" min="0" max="23"></label>
           </div>
         </div>
-        <p class="hint">During quiet hours only critical alerts show. Unread replays are silent and always show. The clock has no volume level, and its own mute doesn&rsquo;t work, so Mute sends every alert without its sound until switched back. The clock&rsquo;s own sounds still ring: a countdown&rsquo;s end, an alarm, the hourly chime.</p>
+        <p class="hint">During quiet hours only critical alerts show. Unread replays are silent and always show. A stock clock has no volume level, and its own mute doesn&rsquo;t work, so Mute sends every alert without its sound until switched back; a clock on our firmware also has Volume (takes effect at once, and is set again whenever it connects). The clock&rsquo;s own sounds still ring: a countdown&rsquo;s end, an alarm, the hourly chime.</p>
         <div class="actions end"><button class="btn primary" id="saveSettings">Save settings</button></div>
       </section>
 
@@ -959,6 +964,14 @@ function renderFacts(now = Date.now()) {
     setGlyph("gNudge", miniRing(until > now ? [{ a0: 0, a1: 140, c: "#e5a54a" }] : on.length ? [{ a0: 0, a1: 360, c: "#4fc47f" }] : []));
   }
 
+  const st = S.status, own = !!st && st.kind === "zephyr";
+  $("liPower").hidden = !own;
+  if (own) {
+    const p = st.power, look = { usb: ["On USB power", "#4fc47f"], charging: ["Charging", "#e5a54a"], battery: ["ON BATTERY: plug it in", "#ef6b5d"] }[p];
+    setText("fPower", look ? look[0] : "Power not read yet", p === "battery" ? "bad" : undefined);
+    setGlyph("gPower", miniRing(look ? [{ a0: 0, a1: 360, c: look[1] }] : []));
+  }
+
   const s = S.settings;
   if (s) {
     const now_q = s.dnd && inQuiet(new Date(now).getHours(), s.dnd_from, s.dnd_till);
@@ -1001,7 +1014,7 @@ $("clocks").addEventListener("click", e => {
   CLOCK = b.dataset.clock;
   try { localStorage.setItem("clock", CLOCK); } catch {}
   $("clocks").querySelectorAll("[data-clock]").forEach(x => x.setAttribute("aria-pressed", x === b));
-  loadStatus(); loadUnread(); loadSettings(); loadMute(); loadNudges(); loadScreens(); loadCalendars(); loadMessage();
+  loadStatus(); loadUnread(); loadSettings(); loadMute(); loadVolume(); loadNudges(); loadScreens(); loadCalendars(); loadMessage();
 });
 
 async function loadStatus() {
@@ -1359,6 +1372,20 @@ function drawQuiet() {
   $("quietDial").innerHTML = s;
 }
 $("brightness").oninput = showBrightness;
+// Volume (POST /volume): our firmware's clocks only; a stock clock answers 400 and the slider stays hidden
+function showVolume() { $("vval").textContent = $("volume").value + "%"; }
+async function loadVolume() {
+  try { const r = await api("/volume"); $("volRow").hidden = false; $("volume").value = r.volume ?? 50; showVolume(); }
+  catch (e) { $("volRow").hidden = true; if (e.status !== 400) toast("Couldn't read the volume: " + e.message, true); }
+}
+$("volume").addEventListener("input", showVolume);
+$("volume").addEventListener("change", async () => {
+  try {
+    const r = await api("/volume", { volume: +$("volume").value });
+    $("volume").value = r.volume; showVolume(); toast(`Volume ${r.volume}%` + (r.sent ? "" : ": it goes to the clock when it's back"));
+  } catch (e) { toast("Not changed: " + e.message, true); loadVolume(); }
+});
+
 // Mute (POST /mute) is the bridge's, not a clock setting: it works while the clock is away, and goes at once
 async function loadMute() {
   try { $("mute").checked = !!(await api("/mute")).mute; } catch (e) { toast("Couldn't read mute: " + e.message, true); }
@@ -1767,7 +1794,7 @@ function dmHeading(h, dm, label) { h.dataset.dm = dm; h.innerHTML = dmSVG(dm) + 
 document.querySelectorAll("[data-dm]").forEach(h => dmHeading(h, h.dataset.dm, h.textContent));
 showBrightness(); drawQuiet(); preview(); showKind(); rwPreview(); drawFace();
 renderScreens(null);
-loadOptions(); loadNotes(); loadCheckins(); loadTimeLog(); loadStatus().then(() => { loadUnread(); loadSettings(); loadMute(); loadNudges(); loadScreens(); loadCalendars(); loadMessage(); });
+loadOptions(); loadNotes(); loadCheckins(); loadTimeLog(); loadStatus().then(() => { loadUnread(); loadSettings(); loadMute(); loadVolume(); loadNudges(); loadScreens(); loadCalendars(); loadMessage(); });
 setInterval(() => { loadStatus(); loadUnread(); loadNotes(); loadScreens(); loadCalendars(); loadMessage(); loadCheckins(); loadTimeLog(); api("/nudges").then(showSnooze).catch(() => {}); }, 10000);
 let shownHour = new Date().getHours();
 setInterval(() => {

@@ -71,7 +71,8 @@ ANSWER_MS = 6000  # how long a button's answer shows
 NUDGE_MINUTES = 30  # a nudge's pop-up closes by itself after this
 KEEP_IDS = 500  # our newest ids, for ours()
 MAX_MISSED = 100  # items that alerted with no server there, put up when one comes
-DISMISSED = {"mail": "Shop mail", "followup": "Shop app follow-up"}  # kept alerts with a Dismiss: source -> what it is
+DISMISSED = {"mail": "Shop mail", "followup": "Shop app follow-up",  # kept alerts with a Dismiss: source -> what it is
+             "power": "Clock unplugged"}
 LINK_WARN_MINUTES = 15  # a clock with no link this long gets its pop-up (watch_link)
 LINK_CHECK_S = 30
 BACK_MS = 60000  # how long the "back" note shows
@@ -92,6 +93,12 @@ def show_kept(clock, source, text):
     item = next((i for i in reversed(clock.unread.items) if i.get("source") == source and i.get("text") == text), None)
     if item is not None:
         show(clock, item)
+
+
+def note(text):
+    """A short note that goes by itself (BACK_MS), like the link's "connected again"."""
+    if desk is not None and desk.ready():
+        desk.spawn(desk.back(text))
 
 
 def nudge(clock, text):

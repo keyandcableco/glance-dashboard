@@ -126,6 +126,8 @@ def why_not(clock, now):
         return "not linked"
     if clock.in_quiet_hours(now):
         return "quiet hours"
+    if getattr(clock, "power", None) == "battery":  # the battery's for the time and the alert
+        return "on battery"
     if clock.ring_unknown or (clock.ring and clock.ring[0] > now - RANG_S):
         return "a countdown"
     if any(entry[0] != "gtd" and not str(entry[0]).startswith("claude:") for entry in clock.shown.values()):

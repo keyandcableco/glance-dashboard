@@ -530,8 +530,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
 
     def clock_json(clock):
         focus = getattr(clock, "focus", None)  # nudges.py: (start of the active stretch, break length), drawn by the status ring
-        return {"name": clock.name, "addr": clock.addr, "connected": clock.connected,
-                "unread": len(clock.unread.items), "focus": {"since": focus[0], "break_s": focus[1]} if focus else None}
+        return {"name": clock.name, "addr": clock.addr, "connected": clock.connected, "kind": getattr(clock, "kind", "glance"),
+                "unread": len(clock.unread.items), "focus": {"since": focus[0], "break_s": focus[1]} if focus else None,
+                "power": getattr(clock, "power", None), "volume": getattr(clock, "volume", None)}  # our firmware's only
 
     async def status(request):
         # the top level describes the chosen (default) clock, as before; "clocks" lists them all
@@ -592,6 +593,34 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             return web.json_response({"error": f"not saved: {e}"}, status=500)
         log.info("%s: %s", clock.name, "muted" if clock.muted else "sound on")
         return web.json_response({"mute": clock.muted})
+
+    async def change_volume(clock, volume=None, step=None):
+        """Our firmware's volume, 0..100: set outright, or stepped from where it is. ValueError on a stock clock."""
+        if not hasattr(clock, "set_volume"):
+            raise ValueError("this clock has no volume level (stock firmware)")
+        if step is not None:
+            if isinstance(step, bool) or not isinstance(step, int):
+                raise ValueError("step must be a whole number")
+            volume = max(0, min(100, (zclock.VOLUME_AT_FIRST if clock.volume is None else clock.volume) + step))
+        return await clock.set_volume(volume)
+
+    async def get_volume(request):
+        clock = pick(request)
+        if not hasattr(clock, "set_volume"):
+            return web.json_response({"error": "this clock has no volume level (stock firmware)"}, status=400)
+        return web.json_response({"volume": clock.volume})
+
+    async def set_volume(request):
+        """{"volume": 0..100} or {"step": +-n}: saved at once, and sent to the clock now or on its next link."""
+        body = await read_body(request)
+        clock = pick(request, body)
+        try:
+            volume = await change_volume(clock, body.get("volume"), body.get("step"))
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except OSError as e:
+            return web.json_response({"error": f"not saved: {e}"}, status=500)
+        return web.json_response({"volume": volume, "sent": clock.connected})
 
     async def add_stages(request):
         """{"name", "stages": [[label, minutes], ...] or [{"label", "minutes"}], "repeat"}"""
@@ -942,6 +971,9 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
             elif path == "/notify":
                 await clock.alert("voice", **args)
                 reply = reply or "On the clock."
+            elif path == "/volume":
+                volume = await change_volume(clock, args.get("volume"), args.get("step"))
+                reply = f"Volume {volume} percent." + ("" if clock.connected else " It goes to the clock when it's back.")
             else:
                 clock.unread.clear()
                 await clock.refresh_ring()
@@ -1159,7 +1191,7 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
     app.add_routes([web.post("/notify", notify), web.post("/sound", play_sound), web.get("/status", status),
                     web.get("/unread", list_unread), web.post("/unread/clear", clear_unread),
                     web.get("/settings", get_settings), web.post("/settings", set_settings),
-                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/mute", get_mute), web.post("/mute", set_mute), web.get("/sound-switch", sound_switch), web.get("/", panel)])
+                    web.get("/options", options), web.post("/pickup", add_pickup), web.post("/dropoff/arrived", dropoff_arrived), web.post("/stages", add_stages), web.post("/marker", marker_api), web.get("/timelog", time_log), web.post("/voice", voice), web.get("/nudges", get_nudges), web.get("/notes", list_notes), web.post("/notes", change_note), web.post("/nudges", set_nudges), web.get("/checkins", get_checkins), web.post("/checkins", set_checkins), web.get("/screens", get_screens), web.post("/screens", set_screens), web.get("/calendars", get_calendars), web.post("/calendars", set_calendars), web.get("/message", get_message), web.post("/message", set_message), web.get("/mute", get_mute), web.post("/mute", set_mute), web.get("/volume", get_volume), web.post("/volume", set_volume), web.get("/sound-switch", sound_switch), web.get("/", panel)])
     return app
 
 
@@ -1197,7 +1229,7 @@ async def main():
             clock.screens = screens.Screens(name, c)  # the panel's switches; zshows plays the Screensaver and Words ones
             clock.calendars = calendars.Calendars(name, c)
             clock.message = ringwords.Message(name)
-            watchers = {"connection": clock.keep_connected, "messages": clock.sync_loop,
+            watchers = {"connection": clock.keep_connected, "messages": clock.sync_loop, "power": clock.power_loop,
                         "pickups": lambda clock=clock: pickups.watch(clock),
                         "nudges": lambda clock=clock: nudges.watch(clock),
                         "markers": lambda clock=clock: marker.watch(clock),  # their end after hours, and the time log

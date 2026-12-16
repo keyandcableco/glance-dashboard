@@ -100,8 +100,9 @@ class Mute(unittest.TestCase):
             self.assertEqual(r.headers["Content-Security-Policy"],
                              "frame-ancestors 'self' https://keyandcable-pi.tailaeddec.ts.net:8450")
             text = await r.text()
-            self.assertIn('fetch("/mute"', text)
+            self.assertIn('path = "/mute"', text)
             self.assertIn("mute: !now", text)
+            self.assertIn('"/volume"', text)  # our firmware's clock: a volume slider beside it
         self.run_app(clock_in(self.folder.name), steps)
 
 

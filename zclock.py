@@ -65,7 +65,7 @@ from glance import clock_text, pb
 log = logging.getLogger("glanced.zclock")
 
 UUID = "3c0a1f{:02x}-6d2e-4b8a-9c1d-5e7f8a9b0c1d"
-TIME_CHR, SOUND_CHR, TIMERS_CHR, MSG_CHR = (UUID.format(n) for n in (0x01, 0x21, 0x51, 0x61))
+TIME_CHR, SOUND_CHR, SENSORS_CHR, TIMERS_CHR, MSG_CHR = (UUID.format(n) for n in (0x01, 0x21, 0x41, 0x51, 0x61))
 MAX_SHOWN = 3        # the firmware holds 4 messages; one is kept free for a passing alert
 TRANSIENT_S = 15
 POLL_S = 1           # how often the clock is asked whether a message was answered: two presses are 1.5 s apart at least
@@ -81,6 +81,11 @@ GTD = Path.home() / ".local" / "bin" / "gtd"
 GTD_EVERY_S, GTD_TURN_S = 120, 180  # read the list every 2 min; each open item has the message for 3 min
 GTD_SECTIONS = ("attention", "step", "quick")  # as the shop clock's words screen (clock-words-gtd): no clean-up
 GTD_COLOR = "LightSlateBlue"
+VOLUME_AT_FIRST = 50  # the firmware's 128 of 255, before anything is set
+SENSE_EVERY_S = 5    # how often the power lines are read; a change counts once two reads in a row agree
+SENSE_FAILED_S = 60  # after a failed read (an older firmware with no sensors, a link going)
+POWER_TEXT = "ON BATTERY - PLUG ME IN"
+POWER_SOURCE = "power"
 
 # stock's colour names (glance.proto) as RGB, at full strength: the LEDs show hue, the clock sets brightness
 COLORS = {
@@ -158,6 +163,21 @@ def press_action(item, now):
     if not buttons or buttons[0][0] == "cancel":
         return None
     return buttons[0][0]
+
+
+def volume_byte(percent):
+    """The panel's 0..100 as the firmware's volume (sound.c: 0..255, 128 at first; 255 is a full-scale sample)."""
+    return round(percent * 255 / 100)
+
+
+def power_of(data):
+    """The sensors characteristic's read (sensors.c: four uint16 mV, then the inputs: bit 0 P0.11 power good,
+    bit 1 P0.12 charging, 1 = high = not active) as "battery" (no USB power), "charging" or "usb" (charged)."""
+    if len(data) < 9:
+        raise ValueError(f"a sensors read of {len(data)} bytes")
+    if data[8] & 1:
+        return "battery"
+    return "usb" if data[8] & 2 else "charging"
 
 
 def looks(data):
@@ -251,6 +271,8 @@ class ZClock:
         self.changed = asyncio.Event()   # look at the unread list now
         self.mute_path = Path(__file__).resolve().parent / f"mute-{name}.json"
         self.muted = self.load_muted()
+        self.volume = self.load_volume()  # 0..100, or None: the firmware's own level (read on the next link)
+        self.power = None                # "usb", "charging", "battery"; None until read (power_loop)
         self.act = None                  # glanced.make_app's act: (clock, item, action) -> what to say
         self.ids = {}                    # item id -> message id
         self.shown = {}                  # message id on the clock -> (item id or None, bytes sent)
@@ -296,6 +318,7 @@ class ZClock:
                     continue
                 log.info("%s: connected to %s (our firmware)", self.name, self.addr)
                 await self.set_time()
+                await self.send_volume()
                 await self.start_fresh()
                 self.ready = True
                 self.changed.set()
@@ -705,17 +728,93 @@ class ZClock:
     async def read_state(self):
         raise RuntimeError("this clock (our firmware) has no stock State")
 
-    # --- mute, as glanced.Clock ---------------------------------------------------------------------
-    def load_muted(self):
+    # --- mute, as glanced.Clock, and the volume, saved with it in mute-<name>.json ------------------
+    def saved_sound(self):
         try:
-            return json.loads(self.mute_path.read_text()).get("muted") is True
-        except (OSError, ValueError, AttributeError):
-            return False
+            data = json.loads(self.mute_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def load_muted(self):
+        return self.saved_sound().get("muted") is True
+
+    def load_volume(self):
+        v = self.saved_sound().get("volume")
+        return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+    def save_sound(self, muted, volume):
+        tmp = self.mute_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"muted": muted, **({} if volume is None else {"volume": volume})}))
+        tmp.replace(self.mute_path)
 
     def set_muted(self, muted):
         if not isinstance(muted, bool):
             raise ValueError("mute must be true or false")
-        tmp = self.mute_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"muted": muted}))
-        tmp.replace(self.mute_path)
+        self.save_sound(muted, self.volume)
         self.muted = muted
+
+    async def set_volume(self, volume):
+        """0..100: saved, then sent if the clock is linked (else on the next link). Returns it as saved."""
+        if isinstance(volume, bool) or not isinstance(volume, (int, float)) or not 0 <= volume <= 100:
+            raise ValueError("volume must be 0 to 100")
+        volume = int(round(volume))
+        self.save_sound(self.muted, volume)
+        self.volume = volume
+        if self.connected:
+            try:
+                await self.send_volume()
+            except Exception as e:  # saved: it goes on the next link
+                log.warning("%s: volume not sent: %s", self.name, str(e) or type(e).__name__)
+        log.info("%s: volume %d%%", self.name, volume)
+        return volume
+
+    async def send_volume(self):
+        """The saved volume to the clock; with none saved yet, the clock's own level is read instead (not saved)."""
+        if self.volume is None:
+            data = await self._read(SOUND_CHR)
+            if len(data) >= 3:
+                self.volume = round(data[2] * 100 / 255)
+            return
+        await self._write(SOUND_CHR, bytes([2, volume_byte(self.volume)]))
+
+    # --- power ------------------------------------------------------------------------------------------
+    async def power_loop(self):
+        """Every SENSE_EVERY_S, the power lines. Unplugged: "ON BATTERY" on the clock and the laptop, kept (it stays
+        until power is back or it's dismissed), since on battery the face goes dark after 10 minutes and a pulled plug
+        would look like a dead clock. Power back: that item goes and a short note says so. A change counts once two
+        reads in a row agree."""
+        last, failed = None, False
+        while True:
+            await asyncio.sleep(SENSE_FAILED_S if failed else SENSE_EVERY_S)
+            if not self.ready:
+                last = None
+                continue
+            try:
+                power = power_of(await self._read(SENSORS_CHR))
+            except Exception as e:  # an older firmware has no sensors characteristic; or the link is going
+                if not failed and self.connected:
+                    log.warning("%s: power not read: %s", self.name, str(e) or type(e).__name__)
+                failed, last = True, None
+                continue
+            failed = False
+            if power == last and power != self.power:
+                await self.power_changed(power)
+            last = power
+
+    async def power_changed(self, power):
+        was, self.power = self.power, power
+        log.info("%s: power %s (was %s)", self.name, power, was or "unknown")
+        kept = [i for i in self.unread.items if i.get("source") == POWER_SOURCE]
+        if power == "battery":
+            if not kept:  # one already kept (from before a bridge restart) isn't counted up again
+                await self.alert(POWER_SOURCE, keep=True, text=POWER_TEXT, color="Red", sound="Radar", priority="critical")
+            desktop.show_kept(self, POWER_SOURCE, POWER_TEXT)
+            return
+        for item in kept:
+            self.unread.clear(item["id"])
+        if kept:
+            self.wake()
+        if was == "battery":
+            desktop.note(f"{self.name.capitalize()} clock is on power again.")
+            await self.alert(POWER_SOURCE, text="POWER BACK", color="Lime", sound="NoneSound", priority="critical")

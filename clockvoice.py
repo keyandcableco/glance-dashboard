@@ -12,6 +12,7 @@
     clock, started the burn-in on the Juno       clock, how long since I started the Juno burn-in?
     clock, the Juno burn-in is done              clock, what did I start today?   (markers: marker.py)
     clock, start a stopwatch                     clock, stop the stopwatch        (a marker named STOPWATCH)
+    clock, louder / softer / volume 5 (of 10) / volume 60 percent / volume max   (our firmware's clock)
 
 Stdlib only (runs under the system python). The bridge's /voice does the work: these
 patterns first (instant), Claude Haiku for looser phrasing. The reply is printed and spoken with $GLANCE_SAY (default ~/.local/bin/say-aloud) if it exists.
@@ -315,7 +316,41 @@ EDIT = re.compile(r"^(?:please\s+)?(?:cancel|stop the|kill|delete|remove|never ?
                   r"(?:\w+\s+)?more (?:minutes?|time))\b")
 
 
+VOLUME_NAMED = {"max": 100, "maximum": 100, "full": 100, "half": 50, "low": 20, "off": 0}
+VOLUME_STEP = 10
+SOFTLY = r"(?: (?:a )?(?:bit|little|touch)(?: more)?)?(?: please)?"
+
+
+def volume_command(t):
+    """'louder', 'softer', 'quieter', 'turn it up / down', 'volume up', 'volume 5' (of 10), 'volume 60 percent',
+    'set the volume to max' -> ("/volume", {"step"} or {"volume"}, None); else None."""
+    if re.fullmatch(r"(?:(?:a )?(?:bit|little) )?(?:louder|turn it up|turn (?:the )?(?:volume|sound) up|volume up|"
+                    r"more volume)" + SOFTLY, t):
+        return "/volume", {"step": VOLUME_STEP}, None
+    if re.fullmatch(r"(?:(?:a )?(?:bit|little) )?(?:softer|quieter|turn it down|turn (?:the )?(?:volume|sound) down|"
+                    r"volume down|less volume)" + SOFTLY, t):
+        return "/volume", {"step": -VOLUME_STEP}, None
+    m = re.fullmatch(r"(?:(?:set|put|turn) (?:the )?)?volume(?: to| at)? (.+?)( percent|%)?", t)
+    if not m:
+        return None
+    what, words = m[1], m[1].replace("-", " ").split()
+    if what in VOLUME_NAMED and not m[2]:
+        return "/volume", {"volume": VOLUME_NAMED[what]}, None
+    if what.isdigit():
+        n = int(what)
+    elif words in (["hundred"], ["a", "hundred"], ["one", "hundred"]):
+        n = 100
+    elif words and len(words) <= 2 and all(w in TENS or (w in UNITS and w not in ("a", "an")) for w in words):
+        n = sum(TENS.get(w, UNITS.get(w, 0)) for w in words)  # "volume five", "volume sixty percent"
+    else:
+        return None
+    percent = n if m[2] or n > 10 else n * 10  # "volume 5": of 10, as said aloud
+    return ("/volume", {"volume": percent}, None) if percent <= 100 else None
+
+
 def parse_command(t):
+    if vol := volume_command(t):
+        return vol
     note = re.match(r"(?:note|make a note|take a note|jot down|note to self)\b", t)
     if not note and (mk := marker_command(t)):
         return mk
