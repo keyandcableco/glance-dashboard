@@ -351,6 +351,7 @@
         <li><span class="fg" id="gQuiet"></span><span id="fQuiet">Quiet hours</span></li>
         <li class="ownonly"><span class="fg" id="gRings"></span><span id="fRings">Rings</span></li>
         <li id="liPower" hidden><span class="fg" id="gPower"></span><span id="fPower">Power</span></li>
+        <li class="ownonly hint" style="list-style:none">Drawn from what the bridge knows: the clock&rsquo;s own stopwatch (ring 2, the side button&rsquo;s hold) isn&rsquo;t shown here.</li>
       </ul>
     </div>
   </section>
@@ -877,8 +878,11 @@ function countdown(now) {  // the countdown on the clock's ring (see refresh_rin
   const t = now / 1000;
   if (own()) {  // our firmware's timer: the one the bridge set (zclock.py _ring)
     const r = S.status.ring;
-    if (!r || r.due <= t) return null;
-    const it = S.unread.find(i => i.id === r.id) || { kind: "timer" };
+    if (!r) return null;
+    const it = S.unread.find(i => i.id === r.id);
+    if (r.due <= t)  // ended: the clock rings it until answered, at most 10 minutes (timers.c); answered, it's off the list
+      return it && t - r.due < OWN_RANG_S ? { item: it, left: 0, frac: 0, color: "#ff2a1a", ended: true } : null;
+    if (!it) return null;
     const start = it.ring_start || it.start || it.time || t;
     return { item: it, left: r.due - t, frac: Math.min(1, (r.due - t) / Math.max(1, r.due - start)), color: TIMER_COLOR };
   }
@@ -909,6 +913,7 @@ function wedge(ring, from, span, color) {  // light `span` units clockwise from 
 }
 
 const OWN_SHOWN_MS = 5000;  // the panel's text line steps through the time and the messages, 5 s each
+const OWN_RANG_S = 600;  // timers.c: an ended timer rings 10 minutes at most
 const OWN_TURN_S = 120, OWN_SHOWS = ["rainbow", "fire", "rain", "snow", "party", "aurora", "comets", "ripple"];  // zshows.py
 function rgbCss(c) { return Array.isArray(c) && c.length === 3 ? `rgb(${c.map(v => Math.max(0, Math.min(255, v | 0))).join(",")})` : null; }
 function clockHm(d) { return `${d.getHours() % 12 || 12}${d.getSeconds() % 2 ? " " : ":"}${String(d.getMinutes()).padStart(2, "0")}`; }
@@ -919,7 +924,9 @@ function drawOwnFace(now, link) {  // as face.c draws it: what the bridge knows 
   const hand = Math.floor(sec * .8) % 48;  // the red seconds sweep with a tail
   for (let j = 0; j < 4; j++) L[0][(hand - j + 48) % 48] = ["#ff2a1a", 1 - j * .22];
   const cd = link ? countdown(now) : null;
-  if (cd) {  // ring 1: from the minute hand now to where it'll be at the end, that end bright
+  if (cd && cd.ended) {  // ended: ring 1 flashes red until it's answered or 10 minutes have passed (timers.c)
+    if (d.getMilliseconds() < 500) for (let i = 0; i < 48; i++) L[1][i] = ["#ff2a1a", 1];
+  } else if (cd) {  // ring 1: from the minute hand now to where it'll be at the end, that end bright
     const from = Math.floor(min * .8), n = Math.min(47, Math.floor(cd.left / 75));
     const c = cd.left <= 60 ? "#ff2a1a" : cd.left <= 300 ? "#ff9a1a" : "#3ccf4e";
     for (let j = 0; j <= n; j++) L[1][(from + j) % 48] = [c, j === n ? 1 : .55];
@@ -927,17 +934,21 @@ function drawOwnFace(now, link) {  // as face.c draws it: what the bridge knows 
   const msgs = link ? st.messages || [] : [];
   const oldest = msgs.length && rgbCss(msgs[0].rgb);
   if (oldest) for (let i = 0; i < 48; i++) L[3][i] = [oldest, .8, true];  // the inner ring breathes the oldest message's colour
+  if (d.getMinutes() === 0 && sec < 4 && d.getHours() >= 8 && d.getHours() <= 21)  // the hourly rainbow, 8:00 to 21:00
+    L.forEach(ring => ring.forEach((_, i) => ring[i] = [`hsl(${(i * 7.5 + sec * 90) % 360} 100% 50%)`, 1]));
   L.forEach((ring, k) => ring.forEach((v, i) => setLed(k, i, v)));
   hourDots.forEach(e => e.style.display = "");
-  let text = clockHm(d);
-  if (cd) {
+  let text = clockHm(d);  // the time, or while a timer runs its time left (an ended one blinks 0:00)
+  if (cd && cd.ended) text = d.getMilliseconds() < 500 ? "0:00" : "";
+  else if (cd) {
     const left = Math.ceil(cd.left), h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60);
     text = h ? `${h}:${String(m).padStart(2, "0")}` : `${m}:${String(left % 60).padStart(2, "0")}`;
-  } else if (msgs.length) {  // the clock scrolls each message in turn with the time between: here, a step at a time
+  }
+  if (msgs.length) {  // the clock scrolls each message in turn, that between them: here, a step at a time
     const k = Math.floor(now / OWN_SHOWN_MS) % (msgs.length + 1);
     if (k) text = msgs[k - 1].text;
   }
-  faceMatrix(textCols(text.replace(/[{}]/g, "")));
+  faceMatrix(textCols(text.replace(/\{\w+\}/g, "")));
   return cd;
 }
 
@@ -1002,7 +1013,10 @@ function renderFacts(now = Date.now()) {
   setGlyph("gUnread", miniRing(S.unread.slice(0, shown).map((it, k) => ({ a0: k * step - w / 2, a1: k * step + w / 2, c: led(it.color) || "transparent" }))));
 
   const cd = countdown(now);
-  if (cd) {
+  if (cd && cd.ended) {
+    setText("fCount", `${itemLabel(cd.item)} rang: answer it on the clock`, "bad");
+    setGlyph("gCount", miniRing([{ a0: 0, a1: 360, c: "#ef6b5d" }]));
+  } else if (cd) {
     setText("fCount", `${itemLabel(cd.item)} · ${mmss(cd.left)} left`);
     setGlyph("gCount", miniRing([{ a0: 0, a1: Math.max(4, Math.round(cd.frac * 72) * 5), c: cd.color }]));
   } else {
@@ -1086,7 +1100,7 @@ $("clocks").addEventListener("click", e => {
   CLOCK = b.dataset.clock;
   try { localStorage.setItem("clock", CLOCK); } catch {}
   $("clocks").querySelectorAll("[data-clock]").forEach(x => x.setAttribute("aria-pressed", x === b));
-  loadStatus(); loadUnread(); loadSettings(); loadMute(); loadVolume(); loadNudges(); loadScreens(); loadCalendars(); loadMessage();
+  loadStatus().then(() => { loadUnread(); loadSettings(); loadMute(); loadVolume(); loadNudges(); loadScreens(); loadCalendars(); loadMessage(); });  // its kind first: our firmware's has other settings
 });
 
 async function loadStatus() {

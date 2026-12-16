@@ -74,6 +74,7 @@ RETRY_S, RETRY_MAX_S = 5, 300
 HOLD_CHECK_S = 2
 HOLD_FRESH_S = 120   # zhold touches its file every 30 s: an older one was left by a killed script
 RING_MAX_S = 24 * 3600  # the firmware's timer is at most a day
+RANG_KEPT_S = 600    # timers.c: an ended timer rings until answered, at most 10 minutes
 QUIET_HOURS = (23, 4)  # the shop clock's quiet hours
 NO_SOUND = 0xFF
 WAIT_KINDS = ("pickup", "dropoff", "timer", "stages", "stop")  # shown only once due
@@ -734,10 +735,11 @@ class ZClock:
                 data = entry[1]
                 messages.append({"text": data[6:].decode("ascii", "replace"), "rgb": list(data[2:5])})
         playing = self.rings_playing if self.rings_playing and self.rings_playing[1] > now else None
+        rang = self.ring and self.ring[0] > now - RANG_KEPT_S  # an ended timer rings on the clock up to 10 minutes
         return {"messages": messages, "quiet_hours": list(self.quiet_hours),
-                "ring": {"due": self.ring[0], "id": self.ring[1]} if self.ring and self.ring[0] > now else None,
-                "rings": {"playing": playing[0], "until": playing[1]} if playing else None,
-                "rings_paused": self.rings_paused}
+                "ring": {"due": self.ring[0], "id": self.ring[1]} if rang else None,
+                "rings": {"playing": playing[0], "until": playing[1]} if playing and self.connected else None,
+                "rings_paused": self.rings_paused if self.connected else "not linked"}
 
     # --- what the panel asks for that stock has and this clock hasn't -------------------------------
     async def read_settings(self):

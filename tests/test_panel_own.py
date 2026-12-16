@@ -56,9 +56,13 @@ class PanelJson(unittest.TestCase):
         got = c.panel_json(1000.0)
         self.assertEqual(got["ring"], {"due": 2000.0, "id": "t1"})
         self.assertEqual(got["rings"], {"playing": "fire", "until": 1020.0})
-        later = c.panel_json(2500.0)  # both over
-        self.assertIsNone(later["ring"])
-        self.assertIsNone(later["rings"])
+        rang = c.panel_json(2500.0)  # the timer ended: it rings on the clock up to 10 minutes
+        self.assertEqual(rang["ring"], {"due": 2000.0, "id": "t1"})
+        self.assertIsNone(rang["rings"])
+        self.assertIsNone(c.panel_json(2000.0 + zclock.RANG_KEPT_S + 1)["ring"])
+        c.client.is_connected = False
+        self.assertEqual(c.panel_json(1000.0)["rings_paused"], "not linked")
+        self.assertIsNone(c.panel_json(1000.0)["rings"])
 
     def test_status_carries_it(self):
         import glanced
