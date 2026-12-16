@@ -116,7 +116,7 @@ class HelpersTest(unittest.TestCase):
 
     def test_device_pattern_only_matches_this_clock(self):
         import re
-        self.assertIsNone(re.search(rsc.device_pattern(ADDR), "[NEW] Device 58:FC:C6:DF:02:95 TOZO-T10"))
+        self.assertIsNone(re.search(rsc.device_pattern(ADDR), "[NEW] Device 12:34:56:78:9A:BC TOZO-T10"))
         self.assertEqual(re.search(rsc.device_pattern(ADDR), f"[NEW] Device {ADDR} TOZO-T10").group(1),
                          " TOZO-T10")
 
