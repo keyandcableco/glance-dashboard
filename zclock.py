@@ -171,7 +171,9 @@ def press_action(item, now):
     return buttons[0][0]
 
 
-BRIGHTNESS_MAX, BRIGHTNESS_AUTO = 128, 255  # face.c's BRIGHTNESS_MAX; 255 = follow the light sensor
+# The rings' full level: 254 on firmware 0.15 (it caps it at 128 on battery itself), read as 128 by 0.14; 255 = follow
+# the light sensor again
+BRIGHTNESS_MAX, BRIGHTNESS_AUTO = 254, 255
 
 
 def volume_byte(percent):
@@ -180,7 +182,7 @@ def volume_byte(percent):
 
 
 def brightness_byte(name, value):
-    """config.toml's brightness for the rings: "max", 0..128 or "auto" (the clock's light sensor, as at boot), as the
+    """config.toml's brightness for the rings: "max", 0..254 or "auto" (the clock's light sensor, as at boot), as the
     byte of the firmware's {5, level} (messages.c); None leaves it to the clock."""
     if value is None:
         return None

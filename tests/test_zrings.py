@@ -476,18 +476,18 @@ class Watcher(unittest.TestCase):
 class Brightness(unittest.TestCase):
     def test_config_values(self):
         b = zclock.brightness_byte
-        self.assertEqual([b("x", v) for v in ("max", "auto", 0, 128, None)], [128, 255, 0, 128, None])
+        self.assertEqual([b("x", v) for v in ("max", "auto", 0, 128, 254, None)], [254, 255, 0, 128, 254, None])
         with self.assertLogs("glanced.zclock", "WARNING"):
-            self.assertEqual([b("x", v) for v in (129, -1, True, "bright", 1.5)], [None] * 5)
+            self.assertEqual([b("x", v) for v in (255, -1, True, "bright", 1.5)], [None] * 5)
 
     def test_sent_when_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             clock = make_clock(tmp)
             asyncio.run(clock.send_brightness())
             self.assertEqual(clock.client.writes, [])  # left to the clock
-            clock.brightness = 128
+            clock.brightness = 254
             asyncio.run(clock.send_brightness())
-            self.assertEqual(clock.client.writes, [(zclock.MSG_CHR, bytes([5, 128]))])
+            self.assertEqual(clock.client.writes, [(zclock.MSG_CHR, bytes([5, 254]))])
 
 
 class Battery(unittest.TestCase):

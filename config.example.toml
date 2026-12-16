@@ -111,7 +111,7 @@ pause_minutes = 10
 # gtd = true
 # claude = "dry"                 # Claude's questions waiting on you, too; true: a press types the first button
 # quiet_hours = [23, 4]
-# brightness = "max"             # the rings: "max", 0..128, or "auto" (the clock's light sensor, as at boot)
+# brightness = "max"             # the rings: "max", 0..254, or "auto" (the clock's light sensor, as at boot)
 
 # A clock on our own firmware can also be a [clocks.<name>] of its own, with kind = "zephyr" and the same
 # sources (mail, texts, calendar, nudges, forecast, words) and options as above. On its rings, besides the
