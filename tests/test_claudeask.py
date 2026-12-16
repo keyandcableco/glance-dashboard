@@ -44,11 +44,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(claudeask.name_of({"title": "Ernie: Glance SWD probe"}), "ERNIE")
         self.assertEqual(claudeask.name_of({"title": "★ Chief: Tuesday Dec 15"}), "CHIEF")
         self.assertEqual(claudeask.name_of({"title": "", "cwd": "/home/g/minichord/"}), "MINICHORD")
-        text = claudeask.message_text("ERNIE", "- **Which** `slice` first? " + "x" * 200, "Slice one")
-        self.assertTrue(text.startswith("ERNIE: Which slice first? x"))
-        self.assertTrue(text.endswith(".. - PRESS = Slice one"))
-        self.assertEqual(len(text), claudeask.TEXT_LEN)
-        self.assertEqual(claudeask.message_text("CHIEF", "Lessons?", None), "CHIEF: Lessons?")
+        self.assertEqual(claudeask.message_text("ERNIE"), "ERNIE ?")   # a name tag, never the question
 
     def test_safe_label(self):
         self.assertEqual(claudeask.safe_label(" Yes, go live "), "Yes, go live")
@@ -57,7 +53,7 @@ class Helpers(unittest.TestCase):
 
     def test_press_counts(self):
         ok = claudeask.press_counts
-        texts = {5: "ERNIE: Go? - PRESS = Yes", 3: "MEDS"}
+        texts = {5: "AAA ?", 3: "MEDS"}
         own = claudeask.scroll_s(texts[5])
         # put on at 100, nothing else since: counts once it has scrolled by
         self.assertEqual(ok(5, (100 + own, 101 + own), 100.0, [100.0], [3, 5], texts), (True, ""))
@@ -123,7 +119,8 @@ class Files(unittest.TestCase):
             items = asker.questions(self.now)
         self.assertEqual([i["sid"] for i in items], ["local_f", "local_c", "local_b", "local_a"])   # newest first
         self.assertEqual([i["label"] for i in items], [None, None, None, "Slice one"])  # command, card, app action, words
-        self.assertEqual(items[3]["text"], "ERNIE: Which first? - PRESS = Slice one")
+        self.assertEqual(items[3]["text"], "ERNIE ?")
+        self.assertEqual(items[3]["words"], "Which first?")
         self.assertEqual(items[3]["color"], claudeask.COLOR)
         self.assertEqual(len(asker.questions(self.now)), claudeask.MAX_ITEMS)
         self.assertEqual(asker.answer(items[3]), "would have typed 'Slice one' (dry run)")
@@ -190,7 +187,7 @@ class OnTheClock(unittest.TestCase):
 
     def question(self, ask, label, sid="local_a", age=0):
         return {"id": f"claude:{sid}", "kind": "claude", "sid": sid, "ask": ask, "label": label,
-                "text": claudeask.message_text("ERNIE", ask, label), "color": claudeask.COLOR, "time": time.time() - age}
+                "text": claudeask.message_text(sid[-1].upper() * 3), "color": claudeask.COLOR, "time": time.time() - age}
 
     def sync(self):
         async def go():
@@ -206,13 +203,13 @@ class OnTheClock(unittest.TestCase):
 
     def test_shown_and_a_press_too_soon_brings_it_back(self):
         self.sync()
-        self.assertEqual(self.fw.texts(), ["ERNIE: Go? - PRESS = Yes"])
+        self.assertEqual(self.fw.texts(), ["AAA ?"])
         self.assertEqual(self.fw.msgs[0][1], zclock.rgb(claudeask.COLOR))
         self.fw.press()
         self.sync()                                   # not scrolled by in full: not typed
         self.sync()
         self.assertEqual(self.answers, [])
-        self.assertEqual(self.fw.texts(), ["ERNIE: Go? - PRESS = Yes"])  # back on, under a new id
+        self.assertEqual(self.fw.texts(), ["AAA ?"])  # back on, under a new id
 
     def test_press_after_a_full_scroll_and_then_off(self):
         self.sync()
@@ -257,11 +254,48 @@ class OnTheClock(unittest.TestCase):
         self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
         self.clock.claude_items = [self.question("Go?", "Yes", "local_a", 10), self.question("Which?", "A", "local_b", 20)]
         self.sync()
-        self.assertEqual(sorted(self.fw.texts()), ["ERNIE: Go? - PRESS = Yes", "ERNIE: Which? - PRESS = A", "TO DO: Pay dues"])
+        self.assertEqual(sorted(self.fw.texts()), ["AAA ?", "BBB ?", "TO DO: Pay dues"])
         self.clock.unread.items = [{"id": "m1", "text": "ORDER SAM", "kind": "mail", "time": now}]
         self.sync()
         self.sync()
-        self.assertEqual(sorted(self.fw.texts()), ["ERNIE: Go? - PRESS = Yes", "ORDER SAM", "TO DO: Pay dues"])
+        self.assertEqual(sorted(self.fw.texts()), ["AAA ?", "ORDER SAM", "TO DO: Pay dues"])
+
+    def test_a_tag_goes_on_ahead_of_the_gtd_item(self):
+        """The firmware's inner ring breathes in the oldest message's colour: a name tag goes ahead of the GTD
+        item (it's taken off and put back after); the unread list's own items aren't moved."""
+        self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
+        self.clock.claude_items = []
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["TO DO: Pay dues"])
+        self.clock.claude_items = [self.question("Go?", "Yes")]
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["AAA ?", "TO DO: Pay dues"])
+        self.assertEqual(self.fw.msgs[0][1], zclock.rgb(claudeask.COLOR))
+        writes = dict(self.clock.written_at)
+        self.sync()
+        self.assertEqual(self.clock.written_at, writes)   # settled: nothing more written
+
+    def test_a_tag_leaves_the_unread_items_where_they_are(self):
+        self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
+        self.clock.claude_items = []
+        self.clock.unread.items = [{"id": "m1", "text": "ORDER SAM", "kind": "mail", "time": time.time()}]
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["ORDER SAM", "TO DO: Pay dues"])
+        self.clock.claude_items = [self.question("Go?", "Yes")]
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["ORDER SAM", "AAA ?", "TO DO: Pay dues"])
+
+    def test_a_new_question_puts_its_tag_on_again(self):
+        self.clock.gtd, self.clock.gtd_titles = True, ["Pay dues"]
+        self.sync()
+        self.age()
+        tag = self.fw.msgs[0][0]
+        put = self.clock.written_at[tag]
+        self.clock.claude_items = [self.question("Go now?", "Yes")]   # same session, same tag, a new question
+        self.sync()
+        self.assertEqual(self.fw.texts(), ["AAA ?", "TO DO: Pay dues"])
+        self.assertGreater(self.clock.written_at[self.fw.msgs[0][0]], put)   # it scrolls by again
+        self.assertEqual(self.clock.asked[self.fw.msgs[0][0]], "Go now?")
 
     def test_questions_dont_stop_the_light_shows(self):
         self.clock.ring_unknown = False

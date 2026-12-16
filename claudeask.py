@@ -16,13 +16,15 @@ What it reads (the desktop app's own files; their fields aren't documented, so a
 - the inkkeys hook state file (~/.cache/inkkeys/sessions/<cli id>): "waiting" or "asking" is a permission
   card or question dialog on screen, which a press never answers.
 
-The message: "NAME: ASK - PRESS = LABEL" in Claude orange (NAME from the session's title, ERNIE), or without
-the PRESS part when there's nothing a press may type; it goes when the session moves on. Only the
-MAX_ITEMS newest that stopped within MAX_AGE_S go on (older ones are the sidebar's), so the clock keeps
-room for the GTD item and alerts. A press types
+The message: the session's name tag, "ERNIE ?", in Claude orange (NAME from the session's title), and never the
+question itself: the clock gives a cue read in a second or two, and the question is the app's (Greg,
+2026-12-16: "Orange light + label"). A tag goes on ahead of the GTD item, so the inner ring breathes orange
+(zclock.ZClock.sync), and on again when its session asks something new; it goes when the session moves on.
+Only the MAX_ITEMS newest that stopped within MAX_AGE_S go on (older ones are the sidebar's), so the clock
+keeps room for the GTD item and alerts. A press types
 LABEL only when all of these hold (press_counts and answer); otherwise the question just comes back:
-- the clock showed this very question, and the session still waits with it and the same first button,
-  and shows no permission card;
+- the clock's tag went on for this very question (zclock keeps which), and the session still waits with it
+  and the same first button, and shows no permission card;
 - only the first button, and only one with plain words (not an app action, a /command or !shell, a newline);
 - the question was seen in full: it scrolled by once with nothing put on or taken off the clock meanwhile,
   or a whole round of the clock's messages has passed since the clock last changed;
@@ -59,7 +61,7 @@ CLASS = "com.anthropic.claude"
 EVERY_S = 3
 MAX_ITEMS, MAX_AGE_S = 2, 12 * 3600
 COLOR = "OrangeRed"
-NAME_LEN, LABEL_LEN, TEXT_LEN = 12, 24, 120
+NAME_LEN = 12
 SETTLE_S = 2
 COL_S, MATRIX_W, CHAR_W = 0.045, 32, 6  # face.c scrolls a column every 45 ms; a letter is at most 5 wide and a gap
 TAIL_BYTES = 400000                      # the end of a transcript, where its last next-step box is
@@ -91,16 +93,9 @@ def name_of(d):
     return " ".join(title.split()).upper()[:NAME_LEN].strip() or "CLAUDE"
 
 
-def cut(text, room):
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= room else text[:max(0, room - 2)].rstrip() + ".."
-
-
-def message_text(name, ask, label):
-    ask = re.sub(r"^[-*\s]+", "", str(ask or "").replace("**", "").replace("`", ""))  # markdown off
-    tail = f" - PRESS = {cut(label, LABEL_LEN)}" if label else ""
-    head = f"{name}: "
-    return head + cut(ask, TEXT_LEN - len(head) - len(tail)) + tail
+def message_text(name):
+    """What the clock shows for a session waiting on Greg: its name tag, read at a glance."""
+    return f"{name} ?"
 
 
 def scroll_s(text):
@@ -252,7 +247,7 @@ def question(d, reader):
     label = safe_label(labels[0]) if ask and labels and hook_state(d) not in ON_SCREEN else None
     name = name_of(d)
     return {"id": f"claude:{d.get('sessionId')}", "kind": "claude", "sid": d.get("sessionId"), "ask": ask,
-            "label": label, "text": message_text(name, words, label), "color": COLOR,
+            "label": label, "text": message_text(name), "words": words, "color": COLOR,
             "time": number(d.get("lastTurnEdgeAt")) / 1000}
 
 
@@ -370,7 +365,7 @@ def main():
     if not items:
         print("No session waits on Greg.")
     for item in items:
-        print(item["text"])
+        print(item["text"], "-", " ".join(str(item["words"]).split())[:100])
         print("   press:", asker.answer(item) if item["label"] else "hides it until it changes (nothing to type)")
 
 
