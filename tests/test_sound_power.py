@@ -226,6 +226,34 @@ class Power(unittest.TestCase):
         asyncio.run(self.clock.power_changed("usb"))
         self.assertEqual((self.kept(), self.notes), ([], []))
 
+    def test_a_failed_alert_is_tried_again(self):
+        calls = []
+
+        async def alert(*a, **k):
+            calls.append(k.get("text"))
+            if len(calls) == 1:
+                raise ConnectionError("clock not connected")
+        self.clock.alert = alert
+        with self.assertRaises(ConnectionError):
+            asyncio.run(self.clock.power_changed("battery"))
+        self.assertIsNone(self.clock.power)                       # not taken as said: the next read tries again
+        asyncio.run(self.clock.power_changed("battery"))
+        self.assertEqual((calls, self.clock.power), ([zclock.POWER_TEXT] * 2, "battery"))
+
+    def test_unknown_while_unlinked(self):
+        self.clock.power, self.clock.ready = "usb", False
+
+        naps = []
+
+        async def nap(_):
+            naps.append(1)
+            if len(naps) > 1:  # one look, then stop
+                raise asyncio.CancelledError
+        with mock.patch("asyncio.sleep", nap):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(self.clock.power_loop())
+        self.assertIsNone(self.clock.power)
+
     def test_loop_needs_two_reads_that_agree(self):
         reads = iter([sensors(), sensors(), sensors(power_good_low=False), sensors(),
                       sensors(power_good_low=False), sensors(power_good_low=False)])

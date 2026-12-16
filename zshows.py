@@ -12,8 +12,9 @@ Open-Meteo's weather code, read every WEATHER_EVERY_S while the screensaver is o
 Days and words of their own (slice 1e): on a holiday (with the panel's Animation switch on, as stock's holiday
 animation) its show takes the place of the round, and its greeting joins the words; in the shop's open hours
 ([clocks.<name>.open] hours = "10-6", days = ["Tue", ...]) "OPEN 10-6" joins the words, and plays at once when
-the shop opens; with the panel's Forecast switch on, a forecast line ("34F CLOUDY - SNOW AT 3PM", NWS only)
-joins them too. The words that take turns go round one by one.
+the shop opens (within OPENING_S); with the panel's Forecast switch on, a forecast line ("34F CLOUDY - SNOW AT
+3PM", NWS only) joins them too. All of those are words: only with the Words switch on. The words that take turns
+go round one by one.
 
 The rings are left alone while the clock has more to say: a message other than the GTD item or one of
 Claude's questions, which can wait for hours (a check-in, a pickup, a passing alert...), a countdown on its timer (or one that rang within RANG_S), its quiet
@@ -62,6 +63,7 @@ HOLIDAYS = {  # (month, day): (show, greeting, colour); colours at amber or belo
 }
 THANKSGIVING = ("fire", "HAPPY THANKSGIVING", "DarkGoldenRod")  # the fourth Thursday of November
 OPEN_COLOR = "Lime"
+OPENING_S = 30 * 60    # the sign plays at once when the shop opens; held up longer than this, it waits its turn
 FORECAST_COLOR = "CornflowerBlue"
 FORECAST_AHEAD_H = 12  # how far ahead the forecast line looks for rain or snow
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -97,7 +99,7 @@ def opening_hours(cfg):
         numbers = sorted({DAY_NAMES.index(str(d).strip().lower()[:3]) for d in days})
     except ValueError:
         raise ValueError(f"open days {days!r} should be names like \"Tue\"") from None
-    sign = "OPEN " + re.sub(r"\s+", "", str(cfg["hours"])).upper()
+    sign = ring_ascii("OPEN " + re.sub(r"\s+", "", str(cfg["hours"])).upper())[:TEXT_LEN]
     return start, end, numbers or None, sign
 
 
@@ -239,6 +241,7 @@ class Rings:
         self.hours = hours                   # opening_hours(): the open sign's
         self.was_open = None                 # at the last look (None: not looked yet)
         self.open_pending = False            # the shop just opened: the sign plays next
+        self.opened_at = 0.0                 # when it was seen opening
         self.words_turn = 0                  # which of the words in turn is next
         self.temps = []                      # NWS's hourly temperatures, beside self.values
         self.source = clock.owner or clock   # whose switches and words
@@ -262,27 +265,27 @@ class Rings:
         return bool(screens is not None and screens.on(name))
 
     def wanted_weather(self):
-        return self.switches()[0] or self.switch("forecast")
+        shows_on, words_on = self.switches()
+        return shows_on or (words_on and self.switch("forecast"))
 
     def open_sign(self, now, words_on=True):
         """(text, rgb) while the shop is open, else None; notes the shop opening (open_pending), when the words
         are on."""
         open_now = is_open(self.hours, now)
         if open_now and self.was_open is False and words_on:
-            self.open_pending = True
-        if not (open_now and words_on):
+            self.open_pending, self.opened_at = True, now
+        if not (open_now and words_on) or now - self.opened_at > OPENING_S:
             self.open_pending = False
         self.was_open = open_now
         return (self.hours[3], zclock.rgb(OPEN_COLOR)) if open_now else None
 
     def words_in_turn(self, now, words_on):
-        """The words that take turns now: the Words screen's, a holiday's greeting, the open sign, the forecast."""
-        said = []
-        if words_on:
-            said.append(words_of(self.source, now))
-            said.append(self.open_sign(now))
-        else:
-            self.open_sign(now, words_on=False)
+        """The words that take turns now, all with the Words switch on: the Words screen's, the open sign, a
+        holiday's greeting (with the Animation switch on too), the forecast (with the Forecast switch on too)."""
+        sign = self.open_sign(now, words_on)
+        if not words_on:
+            return []
+        said = [words_of(self.source, now), sign]
         day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
         if day:
             said.append((ring_ascii(ring_text(day[1], "")), zclock.rgb(day[2])))

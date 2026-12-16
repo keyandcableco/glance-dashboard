@@ -318,7 +318,10 @@ class ZClock:
                     continue
                 log.info("%s: connected to %s (our firmware)", self.name, self.addr)
                 await self.set_time()
-                await self.send_volume()
+                try:
+                    await self.send_volume()
+                except Exception as e:  # not worth the link: the messages matter more
+                    log.warning("%s: volume not sent: %s", self.name, str(e) or type(e).__name__)
                 await self.start_fresh()
                 self.ready = True
                 self.changed.set()
@@ -787,8 +790,8 @@ class ZClock:
         last, failed = None, False
         while True:
             await asyncio.sleep(SENSE_FAILED_S if failed else SENSE_EVERY_S)
-            if not self.ready:
-                last = None
+            if not self.ready:  # not known while the link is down: /status and the shows shouldn't go by an old read
+                last = self.power = None
                 continue
             try:
                 power = power_of(await self._read(SENSORS_CHR))
@@ -803,18 +806,25 @@ class ZClock:
             last = power
 
     async def power_changed(self, power):
-        was, self.power = self.power, power
+        """The new state is kept once the "ON BATTERY" alert is out: if the link drops while it's written, the
+        next read tries again."""
+        was = self.power
         log.info("%s: power %s (was %s)", self.name, power, was or "unknown")
         kept = [i for i in self.unread.items if i.get("source") == POWER_SOURCE]
         if power == "battery":
-            if not kept:  # one already kept (from before a bridge restart) isn't counted up again
+            if not kept:  # one already kept (from before a link drop or a bridge restart) isn't counted up again
                 await self.alert(POWER_SOURCE, keep=True, text=POWER_TEXT, color="Red", sound="Radar", priority="critical")
             desktop.show_kept(self, POWER_SOURCE, POWER_TEXT)
+            self.power = power
             return
+        self.power = power
         for item in kept:
             self.unread.clear(item["id"])
         if kept:
             self.wake()
         if was == "battery":
             desktop.note(f"{self.name.capitalize()} clock is on power again.")
-            await self.alert(POWER_SOURCE, text="POWER BACK", color="Lime", sound="NoneSound", priority="critical")
+            try:
+                await self.alert(POWER_SOURCE, text="POWER BACK", color="Lime", sound="NoneSound", priority="critical")
+            except Exception as e:  # only a note
+                log.warning("%s: power back not shown: %s", self.name, str(e) or type(e).__name__)

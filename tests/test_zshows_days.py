@@ -166,6 +166,23 @@ class Days(unittest.TestCase):
         self.assertIn("30F CLOUDY - SNOW AT 1PM", got)
         self.assertIn("PAY DUES", got)
 
+    def test_words_off_none_of_them(self):
+        self.clock.screens = Switches(screensaver=False, words=False, animation=True, forecast=True)
+        rings = self.rings({"hours": "10-6"})
+        now = at(2026, 12, 25, 12, 5)
+        rings.values, rings.temps, rings.fetched = ["Cloudy"], [30], now
+        self.assertEqual(self.run_turns(rings, (int(now // zshows.TURN_S)) * zshows.TURN_S + 30, 6), [])
+        self.assertFalse(rings.wanted_weather())
+
+    def test_held_up_opening_waits_its_turn(self):
+        rings = self.rings({"hours": "10-6"})
+        self.step(rings, at(2026, 12, 16, 9, 58))
+        self.clock.shown[3] = ("c1", b"")                       # meds on the clock from before ten
+        self.step(rings, at(2026, 12, 16, 10, 0, 15))
+        self.assertTrue(rings.open_pending)
+        self.step(rings, at(2026, 12, 16, 10, 31))
+        self.assertFalse(rings.open_pending)                     # over half an hour late: no "just opened"
+
     def test_forecast_off_by_default(self):
         rings = self.rings()
         now = at(2026, 12, 16, 12, 5)
