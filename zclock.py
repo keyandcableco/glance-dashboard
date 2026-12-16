@@ -25,6 +25,8 @@ of stock's protocol:
   that's on the clock ("MEDS NOW" every 10 min) brings that item's message to the front with its sound instead,
   so a press then answers the item.
 - The countdown that stock draws on its ring runs on the firmware's timer (ring 1), which rings by itself.
+- With claude = true (or "dry"), Claude's sessions waiting on Greg with a question go on as messages too,
+  and a press types the question's first button into its session (claudeask.py, with its safety rules).
 - The time is set on every link and every hour.
 The firmware takes one link at a time, so glanced lets go of the clock while a script holds it:
 glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
@@ -51,6 +53,7 @@ from bleak import BleakClient
 from bleak.backends.bluezdbus.manager import get_global_bluez_manager
 from bleak.backends.device import BLEDevice
 
+import claudeask
 import desktop
 import marker
 import pickups
@@ -117,11 +120,12 @@ def plain_text(text):
 
 
 def wanted(items, now):
-    """The items that belong on the clock now, at most MAX_SHOWN: check-ins first, then the newest."""
+    """The items that belong on the clock now, at most MAX_SHOWN: check-ins first, then the newest, and
+    Claude's questions in what room is left."""
     def due(item):
         return item.get("kind") not in WAIT_KINDS or item.get("done") or item.get("due", 0) <= now
     shown = [i for i in items if i.get("kind") != marker.KIND and due(i) and plain_text(unread.shown(i))]
-    shown.sort(key=lambda i: (i.get("kind") != "checkin", -i.get("time", 0)))
+    shown.sort(key=lambda i: (i.get("kind") != "checkin", i.get("kind") == "claude", -i.get("time", 0)))
     return shown[:MAX_SHOWN]
 
 
@@ -254,6 +258,13 @@ class ZClock:
         self.next_id = 1
         self.time_set = 0.0
         self.rings_until = 0.0           # monotonic time a light show or words on the rings end (zshows)
+        self.claude = None               # claudeask.ClaudeAsk, when Claude's questions come here
+        self.claude_items = []           # its items: the questions waiting on Greg
+        self.written_at = {}             # message id -> monotonic time it was last put on the clock
+        self.changes = []                # monotonic times a message was put on or taken off the clock, recent ones
+        self.answering = None            # the task typing an answer to one of Claude's questions
+        self.press_at = None             # (earliest, latest) monotonic time of the press new_answer found
+        self.order = []                  # the message ids on the clock at the last look, oldest first
         self.tasks = set()
 
     # --- the link -----------------------------------------------------------------------------------
@@ -316,6 +327,11 @@ class ZClock:
             raise ConnectionError("clock not connected")
         async with self.lock:
             await self.client.write_gatt_char(char, data, response=True)
+        if char == MSG_CHR and data[0] in (1, 2):
+            mono = time.monotonic()
+            if data[0] == 1:
+                self.written_at[data[1]] = mono
+            self.changes = [t for t in self.changes if t > mono - 3600] + [mono]
 
     async def _read(self, char):
         if not self.connected:
@@ -351,9 +367,11 @@ class ZClock:
         last, ago = data[5], struct.unpack_from("<I", data, 6)[0]
         mono = time.monotonic()
         seen, self.answer_seen = self.answer_seen, None if not last or ago == 0xFFFFFFFF else (last, ago, mono)
+        self.press_at = None
         if self.answer_seen is None or seen == "unknown":
             return None
         if seen is None or last != seen[0] or ago + 1.5 < seen[1] + (mono - seen[2]):
+            self.press_at = (mono - ago - 1, mono - ago)  # the clock counts whole seconds
             return last
         return None
 
@@ -379,9 +397,9 @@ class ZClock:
         return {"id": "gtd", "kind": "gtd", "text": f"TO DO: {title}", "color": GTD_COLOR, "time": 0}
 
     def listed(self, now):
-        """The unread list, and the GTD item."""
+        """The unread list, the GTD item, and Claude's questions."""
         gtd = self.gtd_item(now) if self.gtd else None
-        return list(self.unread.items) + ([gtd] if gtd else [])
+        return list(self.unread.items) + ([gtd] if gtd else []) + list(self.claude_items)
 
     async def sync_loop(self):
         """Keep the clock's messages in step with the unread list, act on its answers, and keep its time."""
@@ -412,6 +430,7 @@ class ZClock:
         now = time.time()
         data = await self._read(MSG_CHR)
         on_clock = set(data[1:1 + min(data[0], 4)])
+        order, self.order = self.order, list(data[1:1 + min(data[0], 4)])
         pressed = self.new_answer(data)
         entry = self.shown.get(pressed) if pressed else None
         for mid in list(self.shown):  # gone from the clock: answered, or pushed out
@@ -433,7 +452,7 @@ class ZClock:
                 self.passing.pop(mid, None)
         for mid, (item, data) in want.items():
             if mid not in self.shown:
-                if item["id"] != "gtd":
+                if item["id"] != "gtd" and item.get("kind") != "claude":  # those two don't stop the rings (zshows)
                     await self.stop_rings()
                 await self._write(MSG_CHR, data)  # quietly: the source's own alert brings its sound
                 self.shown[mid] = (item["id"], data)
@@ -442,7 +461,7 @@ class ZClock:
             self.ids.pop(item_id)
             self.hidden.pop(item_id, None)
         if entry:
-            await self.answered(entry, now)
+            await self.answered(entry, now, order)
 
     def is_hidden(self, item):
         was = self.hidden.get(item["id"])
@@ -453,12 +472,16 @@ class ZClock:
             return False
         return True
 
-    async def answered(self, entry, now):
-        """A press on the message that showed `entry` (item id or None, bytes)."""
+    async def answered(self, entry, now, order=None):
+        """A press on the message that showed `entry` (item id or None, bytes); order: the ids on the clock,
+        oldest first, at the look before the press (None: the press came while the link was down)."""
         item = next((i for i in self.listed(now) if i["id"] == entry[0]), None) if entry[0] else None
         if item is None:
             return  # a passing alert, or one already gone
         self.ids.pop(item["id"], None)  # if it comes back, under a new id, so its next answer can't look like this one
+        if item.get("kind") == "claude":
+            await self.claude_pressed(entry, item, order)
+            return
         action = press_action(item, now)
         if action is None or self.act is None:
             self.hidden[item["id"]] = dict(item)
@@ -475,6 +498,37 @@ class ZClock:
         start, end = self.quiet_hours
         hour = time.localtime(now).tm_hour
         return start <= hour or hour < end if start > end else start <= hour < end
+
+    async def claude_pressed(self, entry, item, order):
+        """A press on one of Claude's questions: its first button typed into the session, if it may be
+        (claudeask.press_counts, then ClaudeAsk.answer); not counted, the question comes back."""
+        if self.claude is None or not item.get("label"):
+            self.hidden[item["id"]] = dict(item)
+            log.info("%s: button: %s hidden until it changes (nothing to type)", self.name, item["text"])
+            return
+        mid, shown_text = entry[1][1], entry[1][6:]
+        texts = {m: s[1][6:].decode(errors="replace") for m, s in self.shown.items()}
+        texts[mid] = shown_text.decode(errors="replace")
+        if shown_text != message_bytes(mid, (0, 0, 0), NO_SOUND, unread.shown(item))[6:]:
+            ok, why = False, "the question changed since the clock showed it"
+        elif self.answering and not self.answering.done():
+            ok, why = False, "still typing the last answer"
+        else:
+            ok, why = claudeask.press_counts(mid, self.press_at if order is not None else None, self.written_at.get(mid),
+                                             self.changes, order or [], texts)
+        if not ok:
+            log.info("%s: button on %r not counted: %s", self.name, item["text"], why)
+            return
+        self.hidden[item["id"]] = dict(item)   # answered: off until it changes
+        self.answering = asyncio.get_running_loop().create_task(self._answer(item))
+
+    async def _answer(self, item):
+        """Type the answer off the sync loop, which keeps looking at the clock meanwhile."""
+        try:
+            said = await asyncio.to_thread(self.claude.answer, item)
+        except Exception as e:  # xdotool or the app's files: nothing typed, or not all of it
+            said = f"failed: {str(e) or type(e).__name__}"
+        log.info("%s: button: %r: %s", self.name, item["text"], said)
 
     def hushed(self, now=None):
         """Muted (or the clock it shows is), or in quiet hours: no sounds."""

@@ -104,4 +104,5 @@ pause_minutes = 10
 # address = "AA:BB:CC:DD:EE:FF"
 # of = "office"                  # default: the first clock
 # gtd = true
+# claude = "dry"                 # Claude's questions waiting on you, too; true: a press types the first button
 # quiet_hours = [23, 4]

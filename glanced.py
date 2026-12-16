@@ -48,6 +48,7 @@ import schedulering
 import screens
 import screensaver
 import textwatch
+import claudeask
 import zclock
 import zshows
 import unread
@@ -1162,6 +1163,15 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
     return app
 
 
+def claude_mode(name, section):
+    """A clock's claude setting (claudeask.py): True, "dry", or None for off; anything else is "dry"."""
+    mode = section.get("claude")
+    if mode in (None, False, True, "dry"):
+        return mode or None
+    log.warning("%s: claude should be true, false or \"dry\", not %r: taking it as \"dry\"", name, mode)
+    return "dry"
+
+
 async def supervised(label, start):
     """Run a watcher forever: if it crashes, log it and start it again, so one bad email, event or
     setting can't silently switch a feature off. A watcher that returns is done."""
@@ -1198,6 +1208,8 @@ async def main():
             if c.get("gtd"):
                 watchers["gtd"] = clock.gtd_loop
             watchers["shows"] = lambda clock=clock, c=c: zshows.watch(clock, c.get("forecast"))
+            if claude_mode(name, c):
+                watchers["claude"] = lambda clock=clock, mode=claude_mode(name, c): claudeask.watch(clock, mode)
             if not tasks and cfg.get("shop_app", {}).get("url"):
                 watchers["followups"] = lambda clock=clock: shopapp.watch_followups(clock, cfg["shop_app"])
             tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
@@ -1246,6 +1258,8 @@ async def main():
                     "shows": lambda mirror=mirror, weather=weather: zshows.watch(mirror, weather)}
         if mirror.gtd:
             watchers["gtd"] = mirror.gtd_loop
+        if claude_mode(name, m):
+            watchers["claude"] = lambda mirror=mirror, mode=claude_mode(name, m): claudeask.watch(mirror, mode)
         tasks += [asyncio.create_task(supervised(f"{name} {label}", start)) for label, start in watchers.items()]
         log.info("%s shows the %s clock", name, owner.name)
     checks = checkins.Checkins(cfg.get("checkins", []), clocks)  # daily check-ins, across all clocks; set on the panel too

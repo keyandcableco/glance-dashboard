@@ -9,8 +9,8 @@ own, its own. The shows go round rainbow, fire, party, aurora, comets and ripple
 only while it rains or snows where the [forecast] section says (NWS's hourly short forecast, or
 Open-Meteo's weather code, read every WEATHER_EVERY_S while the screensaver is on): then every other show.
 
-The rings are left alone while the clock has more to say: a message other than the GTD item (a check-in,
-a pickup, a passing alert...), a countdown on its timer (or one that rang within RANG_S), its quiet
+The rings are left alone while the clock has more to say: a message other than the GTD item or one of
+Claude's questions, which can wait for hours (a check-in, a pickup, a passing alert...), a countdown on its timer (or one that rang within RANG_S), its quiet
 hours, and round the top of the hour (the firmware's own little show). Once the clock is free again they
 wait GAP_S before playing. A message or a countdown that comes while the rings play stops them
 (zclock.ZClock.stop_rings), so its breathing ring or its arc shows at once.
@@ -128,7 +128,7 @@ def why_not(clock, now):
         return "quiet hours"
     if clock.ring_unknown or (clock.ring and clock.ring[0] > now - RANG_S):
         return "a countdown"
-    if any(entry[0] != "gtd" for entry in clock.shown.values()):
+    if any(entry[0] != "gtd" and not str(entry[0]).startswith("claude:") for entry in clock.shown.values()):
         return "a message"
     if not TOP_OF_HOUR_S <= now % 3600 <= 3600 - BEFORE_HOUR_S:  # local hours start on the UTC hour here
         return "the top of the hour"
