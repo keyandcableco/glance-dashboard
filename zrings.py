@@ -6,7 +6,8 @@
   them, so the firmware's warning is silent (its label at 10 minutes, again every 3) and it never rings them.
 - ring 1, how long: from the newest running started marker, else the shop app's clock-in.
 - ring 2, the weather for the next 12 hours, painted here against the hour hand (4 LEDs an hour from LED
-  4 x (hour % 12)): each hour by its temperature, blue cold through green to red hot, rain hours white-blue.
+  4 x (hour % 12)): each hour by its temperature, blue cold through green and amber to red hot; a rain hour
+  dotted (every other light off), since white-blue shows as plain blue on this clock's LEDs, the same as cold.
 - inner ring, who needs Greg: Claude's sessions as lights, by the keypad ring's rules (inkkeys sessionring.py):
   red a turn that died, orange waiting on him (dim once he's looked), blue working, green done.
 A clock without 0.14's services (0.9.1) gets none of this: zclock looks for the rings service on every link, and
@@ -63,8 +64,8 @@ PAINT_MTU = 150            # a paint is 147 bytes and the firmware takes no long
 WEATHER_RING, STEADY = 2, 1
 LEVEL = 0.35               # the weather's brightness: a steady ring at full would glare
 RAIN_PCT = 50
-RAIN = (150, 190, 255)     # white-blue
-TEMPS = ((10, (0, 40, 255)), (40, (0, 200, 255)), (60, (0, 255, 60)), (75, (255, 200, 0)), (90, (255, 30, 0)))
+# On these LEDs yellow shows green and white shows blue (green strongest): warm stops at amber (255, 130, 0)
+TEMPS = ((10, (0, 40, 255)), (40, (0, 200, 255)), (60, (0, 255, 60)), (75, (255, 130, 0)), (90, (255, 30, 0)))
 
 APP_SESSIONS = str(Path.home() / ".config" / "Claude" / "claude-code-sessions" / "*" / "*" / "local_*.json")
 HOOK_SESSIONS = Path.home() / ".cache" / "inkkeys" / "sessions"
@@ -339,11 +340,11 @@ def weather_ring(hours, now):
     for start, temp, rain in hours:
         if not first <= start < first + 12 * 3600 or temp is None:
             continue
-        color = RAIN if (rain or 0) >= RAIN_PCT else temp_color(temp)
-        color = tuple(round(c * LEVEL) for c in color)
+        color = tuple(round(c * LEVEL) for c in temp_color(temp))
+        rainy = isinstance(rain, (int, float)) and rain >= RAIN_PCT
         led = 4 * (datetime.datetime.fromtimestamp(start).hour % 12)
         for i in range(4):
-            leds[led + i] = color
+            leds[led + i] = (0, 0, 0) if rainy and i % 2 else color
     return leds
 
 

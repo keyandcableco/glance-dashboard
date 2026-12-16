@@ -262,15 +262,16 @@ class Weather(unittest.TestCase):
         dim = lambda c: tuple(round(x * zrings.LEVEL) for x in c)  # noqa: E731
         self.assertEqual(leds[8:12], [dim((0, 40, 255))] * 4)       # 2 o'clock: 10 F, cold blue
         self.assertEqual(leds[12:16], [dim((255, 30, 0))] * 4)      # 3 o'clock: hot
-        self.assertEqual(leds[16:20], [dim(zrings.RAIN)] * 4)       # 4 o'clock: rain
+        self.assertEqual(leds[16:20], [dim((0, 255, 60)), (0, 0, 0)] * 2)  # 4 o'clock: 60 F and rain, dotted
         self.assertEqual(leds[4:8], [dim((0, 255, 60))] * 4)        # 1 o'clock (11 hours on): 60 F
         self.assertEqual(leds[20:24], [(0, 0, 0)] * 4)              # 5 o'clock: no temperature
-        self.assertEqual(sum(1 for c in leds if c != (0, 0, 0)), 16)  # 1 PM before and 2 AM after left out
+        self.assertEqual(sum(1 for c in leds if c != (0, 0, 0)), 14)  # 1 PM before and 2 AM after left out
 
     def test_temp_color(self):
         self.assertEqual(zrings.temp_color(-20), (0, 40, 255))
         self.assertEqual(zrings.temp_color(120), (255, 30, 0))
         self.assertEqual(zrings.temp_color(50), (0, 228, 158))  # half way from 40's to 60's
+        self.assertEqual(zrings.temp_color(75), (255, 130, 0))  # warm stops at amber: yellow shows green here
 
     def test_paint_bytes(self):
         data = zrings.paint_bytes(2, [(1, 2, 3)] * 48)
