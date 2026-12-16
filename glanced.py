@@ -532,7 +532,8 @@ def make_app(clocks, shop_url=None, checks=None, desk=None):
         focus = getattr(clock, "focus", None)  # nudges.py: (start of the active stretch, break length), drawn by the status ring
         return {"name": clock.name, "addr": clock.addr, "connected": clock.connected, "kind": getattr(clock, "kind", "glance"),
                 "unread": len(clock.unread.items), "focus": {"since": focus[0], "break_s": focus[1]} if focus else None,
-                "power": getattr(clock, "power", None), "volume": getattr(clock, "volume", None)}  # our firmware's only
+                "power": getattr(clock, "power", None), "volume": getattr(clock, "volume", None),  # our firmware's only
+                **(clock.panel_json() if hasattr(clock, "panel_json") else {})}
 
     async def status(request):
         # the top level describes the chosen (default) clock, as before; "clocks" lists them all

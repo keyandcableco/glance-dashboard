@@ -282,6 +282,8 @@ class ZClock:
         self.next_id = 1
         self.time_set = 0.0
         self.rings_until = 0.0           # monotonic time a light show or words on the rings end (zshows)
+        self.rings_playing = None        # (what, wall time it ends): the show's name or the words (zshows), for the panel
+        self.rings_paused = None         # why the rings are left alone now, or None (zshows.why_not)
         self.claude = None               # claudeask.ClaudeAsk, when Claude's questions come here
         self.claude_items = []           # its items: the questions waiting on Greg
         self.written_at = {}             # message id -> monotonic time it was last put on the clock
@@ -720,6 +722,22 @@ class ZClock:
             pass  # put right on the next link (start_fresh)
         except Exception as e:
             log.warning("%s: countdown failed: %s", self.name, e)
+
+    def panel_json(self, now=None):
+        """What the panel draws this clock's face from: the messages on it (oldest first, as it has them), its
+        countdown, its quiet hours, and what the rings play or why they're left alone."""
+        now = time.time() if now is None else now
+        messages = []
+        for mid in self.order:
+            entry = self.shown.get(mid)
+            if entry and len(entry[1]) >= 6:
+                data = entry[1]
+                messages.append({"text": data[6:].decode("ascii", "replace"), "rgb": list(data[2:5])})
+        playing = self.rings_playing if self.rings_playing and self.rings_playing[1] > now else None
+        return {"messages": messages, "quiet_hours": list(self.quiet_hours),
+                "ring": {"due": self.ring[0], "id": self.ring[1]} if self.ring and self.ring[0] > now else None,
+                "rings": {"playing": playing[0], "until": playing[1]} if playing else None,
+                "rings_paused": self.rings_paused}
 
     # --- what the panel asks for that stock has and this clock hasn't -------------------------------
     async def read_settings(self):

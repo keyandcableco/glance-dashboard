@@ -28,6 +28,7 @@
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body.own .stockonly, body:not(.own) .ownonly, [hidden] { display: none !important; }  /* our firmware's clock, or stock's; hidden wins over a class's display */
   body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .wrap { max-width: 1100px; margin: 0 auto; padding: 12px 28px 72px; }
@@ -348,6 +349,7 @@
         <li><span class="fg" id="gCount"></span><span id="fCount">No countdown</span></li>
         <li><span class="fg" id="gNudge"></span><span id="fNudge">Nudges</span></li>
         <li><span class="fg" id="gQuiet"></span><span id="fQuiet">Quiet hours</span></li>
+        <li class="ownonly"><span class="fg" id="gRings"></span><span id="fRings">Rings</span></li>
         <li id="liPower" hidden><span class="fg" id="gPower"></span><span id="fPower">Power</span></li>
       </ul>
     </div>
@@ -416,7 +418,8 @@
           <input type="text" id="mkName" maxlength="24" placeholder="What started (optional)" aria-label="What started" autocomplete="off" style="flex:1;min-width:0">
           <button class="btn primary" id="mkStart" style="flex:none">Start</button>
         </div>
-        <p class="hint">Marks the clock where the minute hand stands now, with the Rise sound and "&hellip; STARTED". The lights fill in toward the minute hand as the minutes pass, with a pip for each whole hour, and the text line gives the newest one's minutes; the other screens carry on as usual. Two show at once, each on its own ring and colour; more wait on this list and in the replay. Done logs how long it ran; Cancel takes it off the log too. Or say "hey glance, started the burn-in on the Juno", "how long since I started the Juno burn-in?", "the Juno burn-in is done", "what did I start today?". "Start a stopwatch" and "stop the stopwatch" still work.</p>
+        <p class="hint ownonly">On this clock a start shows as a passing &ldquo;&hellip; STARTED&rdquo; message with the Rise sound, and Done as &ldquo;&hellip; DONE&rdquo;; the time log keeps how long each ran. The lights round the rings and the minutes on the text line are stock&rsquo;s and not on our firmware yet. The clock&rsquo;s own stopwatch (hold the side button) runs on its ring 2, apart from these. Or say "hey glance, started the burn-in on the Juno", "the Juno burn-in is done", "what did I start today?".</p>
+        <p class="hint stockonly">Marks the clock where the minute hand stands now, with the Rise sound and "&hellip; STARTED". The lights fill in toward the minute hand as the minutes pass, with a pip for each whole hour, and the text line gives the newest one's minutes; the other screens carry on as usual. Two show at once, each on its own ring and colour; more wait on this list and in the replay. Done logs how long it ran; Cancel takes it off the log too. Or say "hey glance, started the burn-in on the Juno", "how long since I started the Juno burn-in?", "the Juno burn-in is done", "what did I start today?". "Start a stopwatch" and "stop the stopwatch" still work.</p>
         <div class="sub">Time log</div>
         <ul class="list" id="timelog"></ul>
       </section>
@@ -513,11 +516,11 @@
         <div class="icons" id="icons" role="group" aria-label="Insert an icon"></div>
         <div class="fields look" style="margin-top:14px">
           <label class="field">Color <span class="sel sw"><i id="colorSw"></i><select id="color"></select></span></label>
-          <label class="field">Animation <span class="sel"><select id="anim"></select></span></label>
+          <label class="field stockonly">Animation <span class="sel"><select id="anim"></select></span></label>
           <div class="field">Sound <span class="selplay"><span class="sel"><select id="sound" aria-label="Sound"></select></span><button type="button" class="btn play" id="soundPlay" aria-label="Play this sound on the clock" title="Play on the clock" disabled></button></span></div>
-          <label class="field">Priority <span class="sel"><select id="priority"></select></span></label>
+          <label class="field stockonly">Priority <span class="sel"><select id="priority"></select></span></label>
         </div>
-        <div class="field" style="margin-top:14px">Text mode
+        <div class="field stockonly" style="margin-top:14px">Text mode
           <div class="opts" id="mode" role="radiogroup" aria-label="Text mode">
             <label class="opt"><input type="radio" name="mode" value="Repeat" autocomplete="off" checked><span>Twice</span></label>
             <label class="opt"><input type="radio" name="mode" value="None" autocomplete="off"><span>Once</span></label>
@@ -528,12 +531,13 @@
         <div class="actions">
           <div class="togs">
             <label class="tog"><input type="checkbox" class="switch" id="keep"> Keep in unread</label>
-            <label class="tog"><input type="checkbox" class="switch" id="flash" autocomplete="off"> Light flash first</label>
+            <label class="tog stockonly"><input type="checkbox" class="switch" id="flash" autocomplete="off"> Light flash first</label>
           </div>
           <span class="grow"></span>
           <button class="btn primary" id="send">Send</button>
         </div>
-        <p class="hint">The light flash runs all four rings red and white for 3 seconds before the text, as for anything due now. Text mode only applies to text that fits in one piece (about 30 characters); longer text shows each piece once. The play button beside Sound plays it on the clock itself for a few seconds.</p>
+        <p class="hint ownonly">On this clock the text scrolls across the text line, its colour breathing on the inner ring, and goes after 15 seconds; with Keep in unread it stays until it&rsquo;s answered with the side button or cleared. Letters, digits and plain punctuation; {icon} names are left out. The play button beside Sound plays it on the clock itself.</p>
+        <p class="hint stockonly">The light flash runs all four rings red and white for 3 seconds before the text, as for anything due now. Text mode only applies to text that fits in one piece (about 30 characters); longer text shows each piece once. The play button beside Sound plays it on the clock itself for a few seconds.</p>
       </section>
 
       <section class="panel" id="secWords" aria-labelledby="hWords">
@@ -563,42 +567,45 @@
           <button class="btn" id="rwClear" disabled>Clear</button>
           <button class="btn primary" id="rwShow">Show</button>
         </div>
-        <p class="hint">One of the screens in turn, about 15 seconds each time it comes round, with the time and date under it. What you type shows until the time&rsquo;s up or you clear it; otherwise a pickup or hard stop due within the hour, otherwise the words source&rsquo;s. With nothing to say, the screen sits out. Letters, digits, spaces and &amp; ! ? - : *, and &lt;3 for a heart. About 6 letters fit on each half; longer lines run down the sides and read sideways.</p>
+        <p class="hint ownonly">On this clock the two lines scroll twice across the top half of the rings, top then bottom, in the top line&rsquo;s colour, taking turns with the light shows every 2 minutes (the drawing above is stock&rsquo;s layout). What you type shows until the time&rsquo;s up or you clear it; otherwise a pickup or hard stop due within the hour, otherwise the words source&rsquo;s. Letters, digits, spaces and &amp; ! ? - : *, and &lt;3 for a heart.</p>
+        <p class="hint stockonly">One of the screens in turn, about 15 seconds each time it comes round, with the time and date under it. What you type shows until the time&rsquo;s up or you clear it; otherwise a pickup or hard stop due within the hour, otherwise the words source&rsquo;s. With nothing to say, the screen sits out. Letters, digits, spaces and &amp; ! ? - : *, and &lt;3 for a heart. About 6 letters fit on each half; longer lines run down the sides and read sideways.</p>
       </section>
     </div>
 
     <div class="col">
       <section class="panel" id="secSettings" aria-labelledby="hSettings">
         <div class="sh"><h2 class="dm" id="hSettings" data-dm="CLOCK SETTINGS">Clock settings</h2></div>
-        <label class="field" style="color:var(--ink)">
+        <label class="field stockonly" style="color:var(--ink)">
           <span class="bright">Brightness <output id="bval"></output></span>
           <input type="range" id="brightness" min="0" max="255" step="5">
         </label>
-        <p class="hint" style="margin-top:4px">0 follows the light sensor (dim). Higher is a fixed level.</p>
+        <p class="hint stockonly" style="margin-top:4px">0 follows the light sensor (dim). Higher is a fixed level.</p>
         <div style="margin-top:12px">
-          <label class="tog"><input type="checkbox" class="switch" id="night"> Night mode (dims, hides hour dots)</label>
-          <label class="tog"><input type="checkbox" class="switch" id="dnd"> Quiet hours</label>
+          <label class="tog stockonly"><input type="checkbox" class="switch" id="night"> Night mode (dims, hides hour dots)</label>
+          <label class="tog stockonly"><input type="checkbox" class="switch" id="dnd"> Quiet hours</label>
           <label class="tog"><input type="checkbox" class="switch" id="mute"> Mute alerts (takes effect at once)</label>
         </div>
         <label class="field" id="volRow" hidden style="color:var(--ink);margin-top:8px">
           <span class="bright">Volume <output id="vval"></output></span>
           <input type="range" id="volume" min="0" max="100" step="5">
         </label>
-        <div class="quiet">
+        <div class="quiet stockonly">
           <svg id="quietDial" viewBox="-40 -40 80 80" aria-hidden="true"></svg>
           <div class="fields">
             <label class="field">Quiet from (hour) <input type="number" id="dndFrom" min="0" max="23"></label>
             <label class="field">Quiet until (hour) <input type="number" id="dndTill" min="0" max="23"></label>
           </div>
         </div>
-        <p class="hint">During quiet hours only critical alerts show. Unread replays are silent and always show. A stock clock has no volume level, and its own mute doesn&rsquo;t work, so Mute sends every alert without its sound until switched back; a clock on our firmware also has Volume (takes effect at once, and is set again whenever it connects). The clock&rsquo;s own sounds still ring: a countdown&rsquo;s end, an alarm, the hourly chime.</p>
-        <div class="actions end"><button class="btn primary" id="saveSettings">Save settings</button></div>
+        <p class="hint ownonly">Our firmware sets its own brightness from the room&rsquo;s light and has no night mode. Its quiet hours, <span id="ownQuiet">set in config.toml</span>, bring no sounds and rest the light shows. Mute sends every alert without its sound; Volume sets how loud its sounds are, at once, and again whenever it connects.</p>
+        <p class="hint stockonly">During quiet hours only critical alerts show. Unread replays are silent and always show. A stock clock has no volume level, and its own mute doesn&rsquo;t work, so Mute sends every alert without its sound until switched back; a clock on our firmware also has Volume (takes effect at once, and is set again whenever it connects). The clock&rsquo;s own sounds still ring: a countdown&rsquo;s end, an alarm, the hourly chime.</p>
+        <div class="actions end stockonly"><button class="btn primary" id="saveSettings">Save settings</button></div>
       </section>
 
       <section class="panel" id="secScreens" aria-labelledby="hScreens">
         <div class="sh"><h2 class="dm" id="hScreens" data-dm="SCREENS">Screens</h2></div>
         <ul class="list" id="screens"></ul>
-        <p class="hint">The clock shows these in turn, about 15 seconds each, and picks the next one itself (often the same one again). The weather is on only a couple of minutes in every ten. A switch takes effect within half a minute, or once an alert that&rsquo;s showing is over.</p>
+        <p class="hint ownonly">Every 2 minutes the rings play a light show for 20 seconds or the words, taking turns. They rest while a message other than the to-do item or Claude&rsquo;s questions is up, during a countdown and 10 minutes after, in quiet hours, on battery, and round the top of the hour. A switch counts from the next turn. Not on our firmware yet: the status ring, the schedule ring, the weather graph and Claude&rsquo;s face.</p>
+        <p class="hint stockonly">The clock shows these in turn, about 15 seconds each, and picks the next one itself (often the same one again). The weather is on only a couple of minutes in every ten. A switch takes effect within half a minute, or once an alert that&rsquo;s showing is over.</p>
       </section>
 
       <section class="panel" id="secCalendars" aria-labelledby="hCalendars">
@@ -787,6 +794,7 @@ function mmss(sec) {
   const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = String(sec % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
+const own = () => !!(S.status && S.status.kind === "zephyr");  // the clock picked runs our firmware (zclock.py)
 const inQuiet = (h, a, b) => a !== b && (a < b ? h >= a && h < b : h >= a || h < b);
 
 // what the panel knows, for the drawing and the readout
@@ -867,6 +875,13 @@ const setLed = ledSetter(faceLeds);
 
 function countdown(now) {  // the countdown on the clock's ring (see refresh_ring in glanced.py)
   const t = now / 1000;
+  if (own()) {  // our firmware's timer: the one the bridge set (zclock.py _ring)
+    const r = S.status.ring;
+    if (!r || r.due <= t) return null;
+    const it = S.unread.find(i => i.id === r.id) || { kind: "timer" };
+    const start = it.ring_start || it.start || it.time || t;
+    return { item: it, left: r.due - t, frac: Math.min(1, (r.due - t) / Math.max(1, r.due - start)), color: TIMER_COLOR };
+  }
   // as on the clock: a running staged timer first, else the soonest
   const it = S.unread.filter(i => (i.ring_due || 0) > t)
     .sort((a, b) => (!a.stages - !b.stages) || a.ring_due - b.ring_due)[0];
@@ -893,8 +908,52 @@ function wedge(ring, from, span, color) {  // light `span` units clockwise from 
   }
 }
 
+const OWN_SHOWN_MS = 5000;  // the panel's text line steps through the time and the messages, 5 s each
+const OWN_TURN_S = 120, OWN_SHOWS = ["rainbow", "fire", "rain", "snow", "party", "aurora", "comets", "ripple"];  // zshows.py
+function rgbCss(c) { return Array.isArray(c) && c.length === 3 ? `rgb(${c.map(v => Math.max(0, Math.min(255, v | 0))).join(",")})` : null; }
+function clockHm(d) { return `${d.getHours() % 12 || 12}${d.getSeconds() % 2 ? " " : ":"}${String(d.getMinutes()).padStart(2, "0")}`; }
+function drawOwnFace(now, link) {  // as face.c draws it: what the bridge knows of it (the stopwatch on ring 2 it doesn't)
+  const L = RINGS.map(() => Array(48).fill(null)), d = new Date(now), st = S.status || {};
+  const sec = d.getSeconds() + d.getMilliseconds() / 1000, min = d.getMinutes() + sec / 60;
+  for (let i = 0; i < 48; i += 4) L[0][i] = ["#cfcfcf", .35];  // the 12 hour marks, dim white
+  const hand = Math.floor(sec * .8) % 48;  // the red seconds sweep with a tail
+  for (let j = 0; j < 4; j++) L[0][(hand - j + 48) % 48] = ["#ff2a1a", 1 - j * .22];
+  const cd = link ? countdown(now) : null;
+  if (cd) {  // ring 1: from the minute hand now to where it'll be at the end, that end bright
+    const from = Math.floor(min * .8), n = Math.min(47, Math.floor(cd.left / 75));
+    const c = cd.left <= 60 ? "#ff2a1a" : cd.left <= 300 ? "#ff9a1a" : "#3ccf4e";
+    for (let j = 0; j <= n; j++) L[1][(from + j) % 48] = [c, j === n ? 1 : .55];
+  }
+  const msgs = link ? st.messages || [] : [];
+  const oldest = msgs.length && rgbCss(msgs[0].rgb);
+  if (oldest) for (let i = 0; i < 48; i++) L[3][i] = [oldest, .8, true];  // the inner ring breathes the oldest message's colour
+  L.forEach((ring, k) => ring.forEach((v, i) => setLed(k, i, v)));
+  hourDots.forEach(e => e.style.display = "");
+  let text = clockHm(d);
+  if (cd) {
+    const left = Math.ceil(cd.left), h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60);
+    text = h ? `${h}:${String(m).padStart(2, "0")}` : `${m}:${String(left % 60).padStart(2, "0")}`;
+  } else if (msgs.length) {  // the clock scrolls each message in turn with the time between: here, a step at a time
+    const k = Math.floor(now / OWN_SHOWN_MS) % (msgs.length + 1);
+    if (k) text = msgs[k - 1].text;
+  }
+  faceMatrix(textCols(text.replace(/[{}]/g, "")));
+  return cd;
+}
+
 function drawFace(now = Date.now()) {
   const link = !!(S.bridge && S.status && S.status.connected);
+  if (own()) {
+    const cd = drawOwnFace(now, link), d = new Date(now);
+    const m = d.getMinutes() + d.getSeconds() / 60, ha = `rotate(${((d.getHours() % 12 + m / 60) * 30).toFixed(2)})`, ma = `rotate(${(m * 6).toFixed(2)})`;
+    ["hh", "hhS"].forEach(id => $(id).setAttribute("transform", ha));
+    ["mh", "mhS"].forEach(id => $(id).setAttribute("transform", ma));
+    $("faceLeds").style.opacity = link ? 1 : .45;
+    const say = [S.status.name + " clock", d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), $("conn").textContent.toLowerCase(),
+      (S.status.messages || []).length + " on the clock", cd ? itemLabel(cd.item) + ", " + span(cd.left) + " left" : ""].filter(Boolean).join(", ");
+    if ($("faceSvg").getAttribute("aria-label") !== say) $("faceSvg").setAttribute("aria-label", say);
+    return;
+  }
   const L = RINGS.map(() => Array(48).fill(null));
   const cd = link ? countdown(now) : null, d = new Date(now), mk = link ? mkNewest() : null;
   if (cd) {  // the clock's own timer face (photo, 2026-11-05): the time left as wedges from the hands to the end time
@@ -964,12 +1023,25 @@ function renderFacts(now = Date.now()) {
     setGlyph("gNudge", miniRing(until > now ? [{ a0: 0, a1: 140, c: "#e5a54a" }] : on.length ? [{ a0: 0, a1: 360, c: "#4fc47f" }] : []));
   }
 
-  const st = S.status, own = !!st && st.kind === "zephyr";
-  $("liPower").hidden = !own;
-  if (own) {
+  const st = S.status, isOwn = own();
+  $("liPower").hidden = !isOwn;
+  if (isOwn) {
     const p = st.power, look = { usb: ["On USB power", "#4fc47f"], charging: ["Charging", "#e5a54a"], battery: ["ON BATTERY: plug it in", "#ef6b5d"] }[p];
     setText("fPower", look ? look[0] : "Power not read yet", p === "battery" ? "bad" : undefined);
     setGlyph("gPower", miniRing(look ? [{ a0: 0, a1: 360, c: look[1] }] : []));
+  }
+
+  if (isOwn) {
+    const q = st.quiet_hours || [23, 4], now_q = inQuiet(new Date(now).getHours(), q[0], q[1]);
+    setText("fQuiet", `Quiet ${hourName(q[0])}–${hourName(q[1])}, no sounds${now_q ? " · now" : ""}`);
+    const a = q[0] * 15, b = (q[1] < q[0] ? q[1] + 24 : q[1]) * 15;
+    setGlyph("gQuiet", miniRing(b > a ? [{ a0: a, a1: b, c: now_q ? "#6495ed" : "rgba(100,149,237,.5)" }] : []));
+    const r = st.rings, playing = r && r.until > t;
+    const next = Math.ceil((OWN_TURN_S - t % OWN_TURN_S) / 60);
+    setText("fRings", playing ? (OWN_SHOWS.includes(r.playing) ? `Light show: ${r.playing}` : `Words: ${r.playing}`)
+      : st.rings_paused === "switched off" ? "Light shows and words off" : st.rings_paused ? `Rings rest: ${st.rings_paused}`
+      : `Rings: next turn within ${next} min`);
+    setGlyph("gRings", miniRing(playing ? [{ a0: 0, a1: 120, c: "#ff2a1a" }, { a0: 120, a1: 240, c: "#3ccf4e" }, { a0: 240, a1: 360, c: "#4169e1" }] : []));
   }
 
   const s = S.settings;
@@ -1025,6 +1097,11 @@ async function loadStatus() {
     const names = s.clocks.map(c => c.name);
     if (!names.includes(CLOCK)) CLOCK = s.name;
     S.bridge = true; S.status = s;
+    if (document.body.classList.contains("own") !== own()) {  // another firmware: its screens by their names
+      document.body.classList.toggle("own", own());
+      if (S.screens !== undefined) renderScreens(S.screens);
+    }
+    if (own() && s.quiet_hours) $("ownQuiet").textContent = `${hourName(s.quiet_hours[0])} to ${hourName(s.quiet_hours[1])}, set in config.toml`;
     renderClocks(s.clocks);
     $("dot").setAttribute("class", "dot " + (s.connected ? "on" : "off"));
     $("conn").textContent = s.connected ? "Connected" : "Clock not connected";
@@ -1055,6 +1132,7 @@ async function loadUnread() {
 }
 
 async function loadSettings() {
+  if (own()) { S.settings = null; renderFacts(); drawFace(); return; }  // none of stock's: its quiet hours come with /status
   try {
     const s = await api("/settings");
     S.settings = s;
@@ -1424,10 +1502,17 @@ const SCREENS = [
   { key: "words", name: "Words", d: "Two lines in letters round the rings: what you type under Words on the rings, else a pickup or hard stop due within the hour, else what the words source says; out of the turn when there's nothing.",
     parts: [{ a0: -40, a1: 40, c: "#00ffff" }, { a0: 145, a1: 215, c: "#ff8c00" }] },
 ];
+const OWN_SCREENS = {  // on our firmware's clock (zshows.py): these switches, in this order, by these names; the rest aren't on it yet
+  screensaver: { name: "Light shows", d: "A 20-second show round all four rings, in turn with the words: rainbow, fire, party, aurora, comets and ripple; rain or snow while it&rsquo;s falling outside." },
+  words: { name: "Words on the rings", d: "Scroll across the top half of the rings, in turn with the light shows: what you type under Words on the rings, else a pickup or hard stop due within the hour, else the words source&rsquo;s; with the holiday greeting and the forecast line when those are on." },
+  animation: { name: "Holidays", d: "On holidays the day&rsquo;s show (snow at Christmas, a party at New Year, fire at Halloween) in place of the others, and its greeting among the words." },
+  forecast: { name: "Forecast line", d: "The temperature and sky now, and when rain or snow starts in the next 12 hours, among the words (from the National Weather Service).", setup: "a [forecast] section" },
+};
 function renderScreens(s) {  // s: what GET /screens says, or null when it can't be read
   S.screens = s; drawFace();  // the status ring screen switched off leaves the outer ring dark
   if (S.message) renderMessage(S.message);  // it says when the words screen is off
-  $("screens").innerHTML = SCREENS.map(x => {
+  const list = own() ? Object.keys(OWN_SCREENS).map(k => ({ ...SCREENS.find(x => x.key === k), ...OWN_SCREENS[k] })) : SCREENS;
+  $("screens").innerHTML = list.map(x => {
     const face = `<span class="chipled">${miniRing(x.parts)}</span>`;
     if (x.key === "time")
       return `<li class="item">${face}<div class="itext"><div class="t">${x.name}</div><div class="d">${x.d}</div></div><span class="meta">Always</span></li>`;
@@ -1445,12 +1530,12 @@ async function loadScreens() {
 }
 $("screens").addEventListener("change", async e => {
   const b = e.target.closest("[data-screen]"); if (!b) return;
-  const name = SCREENS.find(x => x.key === b.dataset.screen).name, asked = CLOCK;
+  const name = (own() && OWN_SCREENS[b.dataset.screen] || SCREENS.find(x => x.key === b.dataset.screen)).name, asked = CLOCK;
   b.disabled = true;
   try {
     const s = await api("/screens", { [b.dataset.screen]: b.checked });
     if (CLOCK === asked) renderScreens(s);
-    toast(`${name} ${b.checked ? "on" : "off"}; the clock follows within half a minute`);
+    toast(`${name} ${b.checked ? "on" : "off"}; ` + (own() ? "it counts from the rings' next turn" : "the clock follows within half a minute"));
   } catch (err) { toast("Not changed: " + err.message, true); loadScreens(); }
 });
 

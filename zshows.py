@@ -330,9 +330,11 @@ class Rings:
         turn, mono = int(now // TURN_S), time.monotonic()
         shows_on, words_on = self.switches()
         said = self.words_in_turn(now, words_on)
+        why = why_not(self.clock, now)
+        self.clock.rings_paused = why if (shows_on or said) else "switched off"  # for the panel
         if turn == self.last_turn and not self.open_pending:
             return None
-        if why_not(self.clock, now):
+        if why:
             self.busy_at = mono
             return None
         if mono < max(self.clock.rings_until, self.busy_at) + GAP_S:
@@ -356,6 +358,7 @@ class Rings:
             data, seconds = words_bytes(*words), text_seconds(words[0])
         await self.clock._write(zclock.MSG_CHR, data)
         self.clock.rings_until = mono + seconds
+        self.clock.rings_playing = (what[1] if what[0] == "show" else words[0], now + seconds)
         log.debug("%s: rings: %s", self.clock.name, what[1] if what[0] == "show" else words[0])
         return what
 
