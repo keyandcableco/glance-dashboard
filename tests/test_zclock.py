@@ -5,6 +5,7 @@ firmware's Bluetooth services.
     .venv/bin/python -m unittest discover -s tests
 """
 import asyncio
+import os
 import struct
 import sys
 import tempfile
@@ -85,6 +86,19 @@ class Helpers(unittest.TestCase):
     def test_plain_text(self):
         self.assertEqual(zclock.plain_text("{heart} SAM  é {bell}"), "<3 SAM e")
         self.assertEqual(len(zclock.plain_text("x" * 300)), 120)
+
+    def test_held_by_a_running_script_only(self):
+        addr = "F6:E0:EB:4A:DC:85"
+        with tempfile.TemporaryDirectory() as run, mock.patch.dict("os.environ", {"XDG_RUNTIME_DIR": run}):
+            self.assertFalse(zclock.held(addr))
+            (Path(run) / "glance-hold-F6E0EB4ADC85.999999999").touch()   # a script that's gone
+            (Path(run) / "glance-hold-F6E0EB4ADC85.1").touch()           # not a script's pid
+            (Path(run) / ("glance-hold-AABBCCDDEEFF.%d" % os.getpid())).touch()   # another clock
+            self.assertFalse(zclock.held(addr))
+            mine = Path(run) / ("glance-hold-F6E0EB4ADC85.%d" % os.getpid())
+            mine.touch()
+            self.assertTrue(zclock.held(addr))
+            self.assertFalse(zclock.held(addr, now=time.time() + zclock.HOLD_FRESH_S + 1))  # not kept fresh
 
     def test_wanted(self):
         now = time.time()

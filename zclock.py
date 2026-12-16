@@ -26,8 +26,10 @@ of stock's protocol:
   so a press then answers the item.
 - The countdown that stock draws on its ring runs on the firmware's timer (ring 1), which rings by itself.
 - The time is set on every link and every hour.
-The firmware takes one link at a time: while glanced holds it, glance_update.py and the other
-firmware scripts can't reach the clock (stop glanced, or the test instance, first).
+The firmware takes one link at a time, so glanced lets go of the clock while a script holds it:
+glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
+their pid in $XDG_RUNTIME_DIR, kept fresh while they run; glanced takes the clock back once none is fresh
+with its pid alive. The other firmware scripts don't hold it yet: they can't reach the clock while glanced runs.
 Not here: stock's scenes (status ring, screens, words, Claude's face, forecast, schedule), its settings
 (brightness, night mode, quiet hours), its light flash, and stopping a sound (the firmware has no stop).
 """
@@ -36,6 +38,7 @@ import contextlib
 import datetime
 import json
 import logging
+import os
 import re
 import struct
 import time
@@ -61,6 +64,8 @@ TRANSIENT_S = 15
 POLL_S = 1           # how often the clock is asked whether a message was answered: two presses are 1.5 s apart at least
 TIME_EVERY_S = 3600
 RETRY_S, RETRY_MAX_S = 5, 300
+HOLD_CHECK_S = 2
+HOLD_FRESH_S = 120   # zhold touches its file every 30 s: an older one was left by a killed script
 RING_MAX_S = 24 * 3600  # the firmware's timer is at most a day
 QUIET_HOURS = (23, 4)  # the shop clock's quiet hours
 NO_SOUND = 0xFF
@@ -156,6 +161,32 @@ def message_bytes(mid, color, sound, text):
     return bytes([1, mid, *color, sound]) + plain_text(text).encode()
 
 
+def hold_dir():
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def held(addr, now=None):
+    """Whether a script holds the clock (firmware/zephyr/zhold.py): a hold file named for the clock and a
+    pid that still runs, touched within HOLD_FRESH_S."""
+    now = time.time() if now is None else now
+    for path in hold_dir().glob(f"glance-hold-{addr.replace(':', '').upper()}.*"):
+        try:
+            pid = int(path.suffix[1:])
+            fresh = now - path.stat().st_mtime < HOLD_FRESH_S
+        except (OSError, ValueError):
+            continue
+        if pid <= 1 or not fresh:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:  # alive, another user's
+            pass
+        return True
+    return False
+
+
 async def held_link(addr):
     """The clock as a device BlueZ is still linked to with no one using it (a test script that was stopped
     leaves that, and the clock doesn't advertise while linked, so a scan can't find it), for bleak to take
@@ -232,6 +263,12 @@ class ZClock:
         can't be reached. On every link: the time, then the clock's messages put right."""
         delay = RETRY_S
         while True:
+            if held(self.addr):
+                log.info("%s: a script holds the clock (a hold file in %s): letting it be", self.name, hold_dir())
+                while held(self.addr):
+                    await asyncio.sleep(HOLD_CHECK_S)
+                log.info("%s: the script is done: taking the clock back", self.name)
+                delay = RETRY_S
             linked = False
             lost = asyncio.Event()
             client = None
@@ -239,13 +276,18 @@ class ZClock:
                 client = BleakClient(await held_link(self.addr), disconnected_callback=lambda _, lost=lost: lost.set())
                 await client.connect(timeout=20)
                 self.client, self.ready, linked = client, False, True
+                if held(self.addr):  # a script came while this was connecting: let go at once
+                    continue
                 log.info("%s: connected to %s (our firmware)", self.name, self.addr)
                 await self.set_time()
                 await self.start_fresh()
                 self.ready = True
                 self.changed.set()
-                await lost.wait()
-                log.warning("%s: disconnected", self.name)
+                while not lost.is_set() and not held(self.addr):
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(lost.wait(), HOLD_CHECK_S)
+                if lost.is_set():
+                    log.warning("%s: disconnected", self.name)
             except Exception as e:  # BLE errors come in many types; just retry
                 log.warning("%s: link failed: %s; trying again in %d s", self.name,
                             str(e) or type(e).__name__, RETRY_S if linked else delay)
@@ -256,7 +298,10 @@ class ZClock:
                         await asyncio.wait_for(client.disconnect(), 20)
             if linked:
                 delay = RETRY_S
-            await asyncio.sleep(delay)
+            for _ in range(int(delay / HOLD_CHECK_S)):  # a hold coming meanwhile is seen at once
+                if held(self.addr):
+                    break
+                await asyncio.sleep(HOLD_CHECK_S)
             if not linked:
                 delay = min(delay * 2, RETRY_MAX_S)
 
