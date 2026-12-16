@@ -6,10 +6,12 @@ Two ways to set one up in config.toml:
     of = "shop"                   # the clock it shows (default: the first clock)
     gtd = true                    # and Greg's GTD today list, its open items in turn
 or
-    [clocks.family]               # a clock of its own, with its own sources, as a stock clock has
+    [clocks.shop]                 # a clock of its own, with its own sources, as a stock clock has
     address = "F6:E0:EB:4A:DC:85"
     kind = "zephyr"
-Either takes quiet_hours = [from, till] (23 to 4 by default): no sounds then.
+    gtd = true                    # and its [words] source runs for the words round its rings
+Either takes quiet_hours = [from, till] (23 to 4 by default): no sounds then; and claude = true or "dry"
+(claudeask.py).
 
 It stands in for glanced.Clock where the sources and the panel reach a clock (alert, notify, countdown,
 refresh_ring, play, the unread list, mute), and drives the firmware's own Bluetooth services instead

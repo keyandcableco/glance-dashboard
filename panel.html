@@ -1049,7 +1049,11 @@ async function loadSettings() {
     $("night").checked = s.night_mode; $("dnd").checked = s.dnd;
     $("dndFrom").value = s.dnd_from; $("dndTill").value = s.dnd_till;
     drawQuiet(); renderFacts(); drawFace();
-  } catch (e) { S.settings = null; setText("fQuiet", "Settings unknown"); setGlyph("gQuiet", miniRing([])); drawFace(); toast("Couldn't read settings: " + e.message, true); }
+  } catch (e) {
+    const own = /our firmware/.test(e.message);  // zclock.py: our firmware's clock has none of stock's settings
+    S.settings = null; setText("fQuiet", own ? "None on our firmware" : "Settings unknown"); setGlyph("gQuiet", miniRing([])); drawFace();
+    if (!own) toast("Couldn't read settings: " + e.message, true);
+  }
 }
 
 async function loadOptions() {

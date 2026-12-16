@@ -1192,14 +1192,15 @@ async def main():
     clocks, tasks = {}, []
     for name, c in cfg["clocks"].items():
         if c.get("kind", "glance") == zclock.ZClock.kind:
-            clock = clocks[name] = zclock.ZClock(name, c["address"], c.get("quiet_hours", zclock.QUIET_HOURS))
+            clock = clocks[name] = zclock.ZClock(name, c["address"], c.get("quiet_hours", zclock.QUIET_HOURS), gtd=c.get("gtd"))
             clock.nudges = nudges.Settings(name, c.get("nudges"))
-            clock.screens = screens.Screens(name, c)  # the panel reads them; this clock doesn't draw them
+            clock.screens = screens.Screens(name, c)  # the panel's switches; zshows plays the Screensaver and Words ones
             clock.calendars = calendars.Calendars(name, c)
             clock.message = ringwords.Message(name)
             watchers = {"connection": clock.keep_connected, "messages": clock.sync_loop,
                         "pickups": lambda clock=clock: pickups.watch(clock),
                         "nudges": lambda clock=clock: nudges.watch(clock),
+                        "markers": lambda clock=clock: marker.watch(clock),  # their end after hours, and the time log
                         "calendar": lambda clock=clock: calwatch.watch(clock)}
             if "mail" in c:
                 watchers["mail"] = lambda clock=clock, c=c: mailwatch.watch(clock, c["mail"])
@@ -1207,6 +1208,8 @@ async def main():
                 watchers["texts"] = lambda clock=clock, c=c: textwatch.watch(clock, c["texts"])
             if c.get("gtd"):
                 watchers["gtd"] = clock.gtd_loop
+            if "words" in c:
+                watchers["words source"] = lambda clock=clock, c=c: ringwords.follow(clock, c["words"])
             watchers["shows"] = lambda clock=clock, c=c: zshows.watch(clock, c.get("forecast"))
             if claude_mode(name, c):
                 watchers["claude"] = lambda clock=clock, mode=claude_mode(name, c): claudeask.watch(clock, mode)
