@@ -1242,7 +1242,7 @@ async def main():
                 watchers["gtd"] = clock.gtd_loop
             if "words" in c:
                 watchers["words source"] = lambda clock=clock, c=c: ringwords.follow(clock, c["words"])
-            watchers["shows"] = lambda clock=clock, c=c: zshows.watch(clock, c.get("forecast"))
+            watchers["shows"] = lambda clock=clock, c=c: zshows.watch(clock, c.get("forecast"), c.get("open"))
             if claude_mode(name, c):
                 watchers["claude"] = lambda clock=clock, mode=claude_mode(name, c): claudeask.watch(clock, mode)
             if not tasks and cfg.get("shop_app", {}).get("url"):

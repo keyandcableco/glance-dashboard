@@ -106,3 +106,11 @@ pause_minutes = 10
 # gtd = true
 # claude = "dry"                 # Claude's questions waiting on you, too; true: a press types the first button
 # quiet_hours = [23, 4]
+
+# A clock on our own firmware can also be a [clocks.<name>] of its own, with kind = "zephyr" and the same
+# sources (mail, texts, calendar, nudges, forecast, words) and options as above. On its rings, besides the
+# shows and words: on a holiday (Animation screen on) its show and greeting; with the Forecast screen on, a
+# forecast line ("34F CLOUDY - SNOW AT 3PM", NWS only); and in the shop's open hours, the open sign:
+# [clocks.shop.open]
+# hours = "10-6"                 # "OPEN 10-6" in turn while open, and at once when it opens
+# days = ["Tue", "Wed", "Thu", "Fri", "Sat"]   # left out: every day

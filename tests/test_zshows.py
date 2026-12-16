@@ -23,11 +23,11 @@ TURN0 = int(NOON // zshows.TURN_S)
 
 
 class Switches:
-    def __init__(self, screensaver=True, words=True):
-        self.state = {"screensaver": screensaver, "words": words}
+    def __init__(self, screensaver=True, words=True, **others):
+        self.state = {"screensaver": screensaver, "words": words, **others}
 
     def on(self, screen):
-        return self.state[screen]
+        return self.state.get(screen, False)
 
 
 class Helpers(unittest.TestCase):

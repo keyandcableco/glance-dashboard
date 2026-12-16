@@ -47,8 +47,17 @@ SHOWS = {  # what: (NWS field, Open-Meteo field, icon code, unit bytes, low colo
 log = logging.getLogger("glanced.forecast")
 
 
-async def nws_hours(http, cfg, field, cache={}):
+async def nws_hours(http, cfg, field):
     """The next 24 hourly values from the National Weather Service (US)."""
+    values = []
+    for p in await nws_periods(http, cfg):
+        v = p.get(field)
+        values.append(v.get("value") if isinstance(v, dict) else v)
+    return [0 if v is None else v for v in values]
+
+
+async def nws_periods(http, cfg, cache={}):
+    """The next 24 hourly periods from the National Weather Service (US), as it gives them."""
     key = (cfg["latitude"], cfg["longitude"])
     headers = {"User-Agent": cfg.get("user_agent", USER_AGENT)}
     if key not in cache:  # the points lookup gives this spot's forecast grid; it rarely changes
@@ -58,11 +67,7 @@ async def nws_hours(http, cfg, field, cache={}):
     async with http.get(cache[key], headers=headers) as r:
         r.raise_for_status()
         periods = (await r.json())["properties"]["periods"]
-    values = []
-    for p in periods[:24]:
-        v = p.get(field)
-        values.append(v.get("value") if isinstance(v, dict) else v)
-    return [0 if v is None else v for v in values]
+    return [p for p in periods[:24] if isinstance(p, dict)]
 
 
 async def open_meteo_hours(http, cfg, field):

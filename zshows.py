@@ -9,6 +9,12 @@ own, its own. The shows go round rainbow, fire, party, aurora, comets and ripple
 only while it rains or snows where the [forecast] section says (NWS's hourly short forecast, or
 Open-Meteo's weather code, read every WEATHER_EVERY_S while the screensaver is on): then every other show.
 
+Days and words of their own (slice 1e): on a holiday (with the panel's Animation switch on, as stock's holiday
+animation) its show takes the place of the round, and its greeting joins the words; in the shop's open hours
+([clocks.<name>.open] hours = "10-6", days = ["Tue", ...]) "OPEN 10-6" joins the words, and plays at once when
+the shop opens; with the panel's Forecast switch on, a forecast line ("34F CLOUDY - SNOW AT 3PM", NWS only)
+joins them too. The words that take turns go round one by one.
+
 The rings are left alone while the clock has more to say: a message other than the GTD item or one of
 Claude's questions, which can wait for hours (a check-in, a pickup, a passing alert...), a countdown on its timer (or one that rang within RANG_S), its quiet
 hours, and round the top of the hour (the firmware's own little show). Once the clock is free again they
@@ -16,7 +22,9 @@ wait GAP_S before playing. A message or a countdown that comes while the rings p
 (zclock.ZClock.stop_rings), so its breathing ring or its arc shows at once.
 """
 import asyncio
+import datetime
 import logging
+import re
 import time
 
 import aiohttp
@@ -42,6 +50,91 @@ SHOWS = ("rainbow", "fire", "rain", "snow", "party", "aurora", "comets", "ripple
 ROUND = ("rainbow", "fire", "party", "aurora", "comets", "ripple")
 SNOW_WORDS = ("snow", "flurr", "sleet", "ice pellets", "wintry")
 RAIN_WORDS = ("rain", "shower", "drizzle", "thunder", "storm")
+HOLIDAYS = {  # (month, day): (show, greeting, colour); colours at amber or below (yellow shows green, white blue)
+    (1, 1): ("party", "HAPPY NEW YEAR", "DarkGoldenRod"),
+    (2, 14): ("ripple", "HAPPY VALENTINES DAY <3", "MediumVioletRed"),
+    (3, 17): ("aurora", "HAPPY ST PATRICKS DAY", "LimeGreen"),
+    (7, 4): ("comets", "HAPPY 4TH OF JULY", "Red"),
+    (10, 31): ("fire", "HAPPY HALLOWEEN", "DarkOrange"),
+    (12, 24): ("snow", "MERRY CHRISTMAS", "Red"),
+    (12, 25): ("snow", "MERRY CHRISTMAS", "Red"),
+    (12, 31): ("party", "HAPPY NEW YEAR", "DarkGoldenRod"),
+}
+THANKSGIVING = ("fire", "HAPPY THANKSGIVING", "DarkGoldenRod")  # the fourth Thursday of November
+OPEN_COLOR = "Lime"
+FORECAST_COLOR = "CornflowerBlue"
+FORECAST_AHEAD_H = 12  # how far ahead the forecast line looks for rain or snow
+DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def holiday(day):
+    """(show, greeting, colour) for this date, or None."""
+    if day.month == 11 and day.weekday() == 3 and 22 <= day.day <= 28:
+        return THANKSGIVING
+    return HOLIDAYS.get((day.month, day.day))
+
+
+def opening_hours(cfg):
+    """[clocks.<name>.open] as (from minute, till minute, days as weekday numbers or None for every day, the
+    sign's text), or None when it isn't set. hours = "10-6" (a morning start's till at or before it is
+    afternoon),
+    "10:30-18:00"; days = ["Tue", "Sat"] (empty or left out: every day). ValueError on what it can't read."""
+    if not cfg:
+        return None
+    if not isinstance(cfg, dict):
+        raise ValueError("open should be a table with hours (and days)")
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d\d))?\s*-\s*(\d{1,2})(?::(\d\d))?\s*", str(cfg.get("hours", "")))
+    if not m:
+        raise ValueError(f"open hours {cfg.get('hours')!r} should be like \"10-6\"")
+    start = int(m[1]) * 60 + int(m[2] or 0)
+    end = int(m[3]) * 60 + int(m[4] or 0)
+    if end <= start and int(m[3]) < 12 and start <= 12 * 60:  # "10-6", "12-5": the till is afternoon
+        end += 12 * 60
+    if not 0 <= start < end <= 24 * 60:
+        raise ValueError(f"open hours {cfg.get('hours')!r} don't make a day")
+    days = cfg.get("days") or []
+    try:
+        numbers = sorted({DAY_NAMES.index(str(d).strip().lower()[:3]) for d in days})
+    except ValueError:
+        raise ValueError(f"open days {days!r} should be names like \"Tue\"") from None
+    sign = "OPEN " + re.sub(r"\s+", "", str(cfg["hours"])).upper()
+    return start, end, numbers or None, sign
+
+
+def is_open(hours, now):
+    if hours is None:
+        return False
+    start, end, days, _ = hours
+    t = datetime.datetime.fromtimestamp(now)
+    return (days is None or t.weekday() in days) and start <= t.hour * 60 + t.minute < end
+
+
+def ring_ascii(text):
+    """Only what the ring font can draw (ringwords.FONT, "~" the heart); the rest as spaces, runs of them as one."""
+    return " ".join("".join(c if c in ringwords.FONT or c == "~" else " " for c in text).split())
+
+
+def hour_name(epoch):
+    t = time.localtime(epoch)
+    return {0: "MIDNIGHT", 12: "NOON"}.get(t.tm_hour, f"{t.tm_hour % 12}{'AM' if t.tm_hour < 12 else 'PM'}")
+
+
+def forecast_line(shorts, temps, now):
+    """The forecast as one line for the rings, from NWS's hourly short forecasts and temperatures (from this hour
+    on): "34F MOSTLY CLOUDY", and "- SNOW AT 3PM" when rain or snow starts within FORECAST_AHEAD_H; or None."""
+    if not shorts or not isinstance(shorts[0], str) or not shorts[0].strip():
+        return None
+    sky = shorts[0].split(" then ")[0].upper()
+    temp = temps[0] if temps and isinstance(temps[0], (int, float)) and not isinstance(temps[0], bool) else None
+    line = (f"{round(temp)}F " if temp is not None else "") + sky
+    if not wet_nws(shorts[0]):
+        hour = forecast.hour_start(now)
+        for i, short in enumerate(shorts[1:FORECAST_AHEAD_H + 1], 1):
+            wet = wet_nws(short) if isinstance(short, str) else None
+            if wet:
+                line += f" - {wet.upper()} AT {hour_name(hour + i * 3600)}"
+                break
+    return ring_ascii(line)[:TEXT_LEN] or None
 
 
 def wet_nws(short):
@@ -70,9 +163,10 @@ def wet_wmo(code):
     return None
 
 
-def pick(turn, shows_on, words, wet=None):
+def pick(turn, shows_on, words, wet=None, round_show=None):
     """What the rings play on the turn-th TURN_S: ("show", name) or ("words",), or None. With both on, shows
-    on even turns and the words on odd ones; while it's wet, every other show is the weather."""
+    on even turns and the words on odd ones; while it's wet, every other show is the weather. round_show (a
+    holiday's) plays in place of the round."""
     if shows_on and words:
         if turn % 2:
             return ("words",)
@@ -85,7 +179,7 @@ def pick(turn, shows_on, words, wet=None):
         if turn % 2 == 0:
             return ("show", wet)
         turn //= 2
-    return ("show", ROUND[turn % len(ROUND)])
+    return ("show", round_show or ROUND[turn % len(ROUND)])
 
 
 def ring_text(top, bottom):
@@ -140,8 +234,13 @@ def why_not(clock, now):
 class Rings:
     """What one clock's rings play, turn by turn."""
 
-    def __init__(self, clock, weather=None):
+    def __init__(self, clock, weather=None, hours=None):
         self.clock = clock
+        self.hours = hours                   # opening_hours(): the open sign's
+        self.was_open = None                 # at the last look (None: not looked yet)
+        self.open_pending = False            # the shop just opened: the sign plays next
+        self.words_turn = 0                  # which of the words in turn is next
+        self.temps = []                      # NWS's hourly temperatures, beside self.values
         self.source = clock.owner or clock   # whose switches and words
         self.weather_cfg = weather if isinstance(weather, dict) and "latitude" in weather and "longitude" in weather else None
         if weather and self.weather_cfg is None:
@@ -158,6 +257,41 @@ class Rings:
             return False, False
         return bool(screens.on("screensaver")), bool(screens.on("words"))
 
+    def switch(self, name):
+        screens = getattr(self.source, "screens", None)
+        return bool(screens is not None and screens.on(name))
+
+    def wanted_weather(self):
+        return self.switches()[0] or self.switch("forecast")
+
+    def open_sign(self, now, words_on=True):
+        """(text, rgb) while the shop is open, else None; notes the shop opening (open_pending), when the words
+        are on."""
+        open_now = is_open(self.hours, now)
+        if open_now and self.was_open is False and words_on:
+            self.open_pending = True
+        if not (open_now and words_on):
+            self.open_pending = False
+        self.was_open = open_now
+        return (self.hours[3], zclock.rgb(OPEN_COLOR)) if open_now else None
+
+    def words_in_turn(self, now, words_on):
+        """The words that take turns now: the Words screen's, a holiday's greeting, the open sign, the forecast."""
+        said = []
+        if words_on:
+            said.append(words_of(self.source, now))
+            said.append(self.open_sign(now))
+        else:
+            self.open_sign(now, words_on=False)
+        day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
+        if day:
+            said.append((ring_ascii(ring_text(day[1], "")), zclock.rgb(day[2])))
+        if self.switch("forecast") and self.nws and self.values:
+            ahead = forecast.from_hour(self.values, self.fetched, now)
+            line = forecast_line(ahead, forecast.from_hour(self.temps, self.fetched, now), now)
+            said.append((line, zclock.rgb(FORECAST_COLOR)) if line else None)
+        return [s for s in said if s]
+
     def wet(self, now):
         ahead = forecast.from_hour(self.values, self.fetched, now) if self.values else []
         wet = (wet_nws if self.nws else wet_wmo)(ahead[0]) if ahead else None
@@ -170,13 +304,16 @@ class Rings:
         if self.weather_cfg is None or now < self.next_fetch:
             return
         try:
+            temps = []
             if self.nws:
-                got = await forecast.nws_hours(http, self.weather_cfg, "shortForecast")
+                periods = await forecast.nws_periods(http, self.weather_cfg)
+                got = [p.get("shortForecast") or "" for p in periods]
+                temps = [p.get("temperature") for p in periods]
             else:
                 got = await forecast.open_meteo_hours(http, self.weather_cfg, "weather_code")
             if not got:
                 raise ValueError("no hourly forecast")
-            self.values, self.fetched, self.next_fetch = got, now, now + WEATHER_EVERY_S
+            self.values, self.temps, self.fetched, self.next_fetch = got, temps, now, now + WEATHER_EVERY_S
             self.failed = None
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError) as e:
             self.next_fetch = now + 5 * 60  # meanwhile the last forecast, if any
@@ -188,16 +325,25 @@ class Rings:
     async def step(self, now):
         """Play this turn's show or words if it's their turn and the clock is free; what was played, or None."""
         turn, mono = int(now // TURN_S), time.monotonic()
-        if turn == self.last_turn:
+        shows_on, words_on = self.switches()
+        said = self.words_in_turn(now, words_on)
+        if turn == self.last_turn and not self.open_pending:
             return None
         if why_not(self.clock, now):
             self.busy_at = mono
             return None
         if mono < max(self.clock.rings_until, self.busy_at) + GAP_S:
             return None
-        shows_on, words_on = self.switches()
-        words = words_of(self.source, now) if words_on else None
-        what = pick(turn, shows_on, words, self.wet(now) if shows_on else None)
+        sign = (self.hours[3], zclock.rgb(OPEN_COLOR)) if self.hours else None
+        if self.open_pending and sign in said:  # the shop just opened: its sign now, whatever turn it is
+            what, words = ("words",), sign
+            self.open_pending = False
+        else:
+            day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
+            what = pick(turn, shows_on, bool(said), self.wet(now) if shows_on else None, day and day[0])
+            words = said[self.words_turn % len(said)] if what == ("words",) else None
+            if words:
+                self.words_turn += 1
         self.last_turn = turn
         if what is None:
             return None
@@ -211,15 +357,21 @@ class Rings:
         return what
 
 
-async def watch(clock, weather=None):
-    """Keep the rings going on a clock on our firmware; weather is a [forecast] section (its place)."""
-    rings = Rings(clock, weather)
+async def watch(clock, weather=None, open_cfg=None):
+    """Keep the rings going on a clock on our firmware; weather is a [forecast] section (its place), open_cfg
+    the clock's [open] (its open sign's hours)."""
+    try:
+        hours = opening_hours(open_cfg)
+    except ValueError as e:
+        log.warning("%s: %s: no open sign", clock.name, e)
+        hours = None
+    rings = Rings(clock, weather, hours)
     failed = None
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
         while True:
             await asyncio.sleep(LOOK_S)
             now = time.time()
-            if rings.switches()[0]:
+            if rings.wanted_weather():
                 await rings.fetch_weather(http, now)
             try:
                 await rings.step(now)
