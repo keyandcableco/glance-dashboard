@@ -2,8 +2,8 @@
 2026-12-16, "Recommended set"; the firmware's side is firmware/zephyr/app/src/agenda.c, sessions.c, rings.c):
 - outer ring, the next hour: the agenda. The shop calendar's events, pickups, drop-offs, hard stops, timers other
   than the one on the firmware's own countdown, and today's check-ins (meds), each in its kind's colour with a
-  short label ("PICKUP", "MEDS", the event's first word). glanced's own alerts still warn and ring them, so the
-  firmware's warning and ringing are off (warn 0, ring-after never) and nothing comes twice.
+  short label ("PICKUP", "MEDS", the event's first word). glanced's own alerts still bring the sounds and ring
+  them, so the firmware's warning is silent (its label at 10 minutes, again every 3) and it never rings them.
 - ring 1, how long: from the newest running started marker, else the shop app's clock-in.
 - ring 2, the weather for the next 12 hours, painted here against the hour hand (4 LEDs an hour from LED
   4 x (hour % 12)): each hour by its temperature, blue cold through green to red hot, rain hours white-blue.
@@ -40,14 +40,14 @@ AHEAD_S = 12 * 3600        # agenda entries starting within this are sent
 SHOWN_AFTER_S = 15 * 60    # a pickup or drop-off with no length stays this long past its time
 MAX_ENTRIES = 16           # agenda.c keeps 16
 LABEL_LEN = 6              # about 6 letters fit standing on the rings
-NEVER, NO_SOUND, NO_WARNING = 0xFF, 0xFF, 0
-KINDS = {  # kind: (colour, label); the colours of the firmware's hand-over
-    "pickup": ((184, 134, 11), "PICKUP"),    # gold
-    "dropoff": ((124, 252, 0), "DROP"),      # green
-    "stop": ((255, 0, 0), "STOP"),           # red: a hard stop
-    "timer": ((64, 224, 208), "TIMER"),      # turquoise, as the firmware's own countdown end
-    "calendar": ((0, 255, 255), None),       # aqua; the label is the event's first word
-    "checkin": ((135, 206, 235), None),      # sky blue; the label is the check-in's name (MEDS)
+NEVER, NO_SOUND = 0xFF, 0xFF
+KINDS = {  # kind: (colour, label, minutes before its label shows: 0 none); the colours of the firmware's hand-over
+    "pickup": ((184, 134, 11), "PICKUP", 10),    # gold
+    "dropoff": ((124, 252, 0), "DROP", 10),      # green
+    "stop": ((255, 0, 0), "STOP", 10),           # red: a hard stop
+    "timer": ((64, 224, 208), "TIMER", 0),       # turquoise, as the firmware's own countdown end
+    "calendar": ((0, 255, 255), None, 10),       # aqua; the label is the event's first word
+    "checkin": ((135, 206, 235), None, 0),       # sky blue; the label is the check-in's name (MEDS)
 }
 
 LIGHTS_RESEND_S = 5 * 60   # sessions.c puts the lights out 15 minutes after the last write
@@ -57,6 +57,9 @@ ORDER = {ERROR: 0, WAITING: 1, WAITING_SEEN: 2, RUNNING: 3, DONE: 4}
 
 CLOCK_IN_EVERY_S = 120     # the shop app's clock-in is asked this often
 PAINT_EVERY_S = 10 * 60    # rings.c gives a ring back 30 minutes after its last paint
+PAINT_RETRY_S = 60         # a paint that failed is tried again after this
+FORECAST_RETRY_S = 120     # a forecast fetch that failed is tried again after this
+PAINT_MTU = 150            # a paint is 147 bytes and the firmware takes no long writes: it needs this ATT MTU
 WEATHER_RING, STEADY = 2, 1
 LEVEL = 0.35               # the weather's brightness: a steady ring at full would glare
 RAIN_PCT = 50
@@ -124,13 +127,15 @@ def agenda_entries(clock, now):
                     key = f"{at:%Y-%m-%d %H:%M} {entry['name']}"  # checkins.slot_key
                     if now < at.timestamp() <= now + AHEAD_S and key not in checks.asked:
                         out.append((f"checkin:{key}", at.timestamp(), 0, "checkin", label(entry["name"]) or "MEDS"))
-    out.sort(key=lambda e: (e[1], e[0]))
-    return out[:MAX_ENTRIES]
+    coming = sorted((e for e in out if e[1] >= now), key=lambda e: (e[1], e[0]))[:MAX_ENTRIES]
+    on_now = sorted((e for e in out if e[1] < now), key=lambda e: (-e[1], e[0]))  # the latest begun first
+    return sorted(coming + on_now[:MAX_ENTRIES - len(coming)], key=lambda e: (e[1], e[0]))  # what's on now
+    # takes only the room left, so it never pushes out what's coming
 
 
 def agenda_bytes(aid, start, minutes, kind, text):
     return (struct.pack("<BBIH", 1, aid, int(start), min(minutes, 0xFFFF)) + bytes(KINDS[kind][0])
-            + bytes([NO_SOUND, NO_WARNING, NEVER]) + text.encode("ascii", "ignore")[:24])
+            + bytes([NO_SOUND, KINDS[kind][2], NEVER]) + text.encode("ascii", "ignore")[:24])
 
 
 class Agenda:
@@ -159,13 +164,24 @@ class Agenda:
         return out
 
     async def sync(self, write, wanted):
+        """Removals first, then what's new or changed. An entry the clock refuses doesn't hold up the rest: the
+        first such error is raised at the end (the link going is raised at once)."""
+        refused = None
         for aid in [a for a in self.sent if a not in wanted]:
             await write(AGENDA_CHR, bytes([2, aid]))
             del self.sent[aid]
         for aid, data in wanted.items():
             if self.sent.get(aid) != data:
-                await write(AGENDA_CHR, data)
+                try:
+                    await write(AGENDA_CHR, data)
+                except ConnectionError:
+                    raise
+                except Exception as e:
+                    refused = refused or e
+                    continue
                 self.sent[aid] = data
+        if refused:
+            raise refused
 
 
 # --- Claude's sessions (inner ring) -------------------------------------------------------------------------------
@@ -300,6 +316,8 @@ def clock_in_start(data, now):
     day = datetime.datetime.fromtimestamp(rough).replace(hour=int(m[1]) % 12 + (12 if m[3] == "pm" else 0),
                                                          minute=int(m[2]), second=0, microsecond=0)
     near = min((day + datetime.timedelta(days=d) for d in (-1, 0, 1)), key=lambda t: abs(t.timestamp() - rough))
+    if abs(near.timestamp() - rough) > 180:  # "since" in another time zone than this laptop's: the minutes win
+        return int(rough // 60 * 60)
     return int(near.timestamp())
 
 
@@ -327,6 +345,14 @@ def weather_ring(hours, now):
         for i in range(4):
             leds[led + i] = color
     return leds
+
+
+def link_mtu(client):
+    """The link's ATT MTU, as BlueZ (5.62+) gives it on each characteristic; 23, the least, if unknown."""
+    try:
+        return client.services.get_characteristic(RINGS_CHR).max_write_without_response_size + 3
+    except Exception:
+        return 23
 
 
 def paint_bytes(ring, leds, mode=STEADY):
@@ -367,14 +393,14 @@ class Feed:
         self.clocked_in, self.clock_in_at = 0, 0.0
         self.hours, self.hours_at = [], 0.0
         self.painted, self.painted_at = None, 0.0
-        self.paint_failed = False
+        self.paint_retry_at = 0.0
         self.failed = {}  # what -> the last reason logged, so a lasting fault is logged once
 
     def reset(self):
         """A new link: the clock kept none of it (agenda.c), or it's stale: everything is sent again."""
         self.agenda.reset()
         self.lights_sent = self.start_sent = self.painted = None
-        self.paint_failed = False
+        self.paint_retry_at = 0.0
 
     def json(self):
         """For the panel's /status: what the feeds last sent."""
@@ -410,10 +436,15 @@ class Feed:
             self.ok("session lights")
         except Exception as e:
             self.problem("session lights", e)
-        await self.how_long(now)
-        await self.weather(now, http)
+        for what, part in (("how long", self.how_long), ("weather ring", self.weather)):
+            try:
+                await part(now, http)
+            except ConnectionError:
+                raise
+            except Exception as e:  # something odd in the data: the other parts go on
+                self.problem(what, e)
 
-    async def how_long(self, now):
+    async def how_long(self, now, http=None):
         url = getattr(self.clock, "shop_url", None)
         if url and now - self.clock_in_at >= CLOCK_IN_EVERY_S:
             self.clock_in_at = now
@@ -434,7 +465,7 @@ class Feed:
 
     async def weather(self, now, http=None):
         cfg = getattr(self.clock, "forecast_cfg", None)
-        if not cfg or self.paint_failed:
+        if not cfg:
             return
         if now - self.hours_at >= forecast.REFRESH_S:
             self.hours_at = now
@@ -446,15 +477,22 @@ class Feed:
                     self.hours = await fetch_hours(http, cfg)
                 self.ok("weather forecast")
             except Exception as e:  # kept from the last fetch; the ring goes back to dark once it's stale
+                self.hours_at = now - forecast.REFRESH_S + FORECAST_RETRY_S
                 self.problem("weather forecast", e)
-        if not self.hours:
+        if not self.hours or now < self.paint_retry_at:
             return
         leds = weather_ring(self.hours, now)
         if leds != self.painted or now - self.painted_at >= PAINT_EVERY_S:
+            mtu = link_mtu(self.clock.client)
+            if mtu < PAINT_MTU:  # looked at again each time: BlueZ may give the exchanged MTU late
+                self.problem("weather ring", f"the link's MTU is {mtu}; a paint needs {PAINT_MTU}")
+                return
             try:
                 await self.clock._write(RINGS_CHR, paint_bytes(WEATHER_RING, leds))
                 self.painted, self.painted_at = leds, now
                 self.ok("weather ring")
-            except Exception as e:  # most likely an MTU too small for 147 bytes: not tried again on this link
-                self.paint_failed = True
+            except ConnectionError:
+                raise
+            except Exception as e:
+                self.paint_retry_at = now + PAINT_RETRY_S
                 self.problem("weather ring", e)

@@ -28,11 +28,11 @@ NOW = datetime.datetime(2026, 12, 16, 9, 20).timestamp()
 
 
 class Services:
-    def __init__(self, uuids):
-        self.uuids = set(uuids)
+    def __init__(self, uuids, mtu=247):
+        self.uuids, self.mtu = set(uuids), mtu
 
-    def get_characteristic(self, uuid):
-        return object() if uuid in self.uuids else None
+    def get_characteristic(self, uuid):  # bleak's, with BlueZ's MTU
+        return SimpleNamespace(max_write_without_response_size=self.mtu - 3) if uuid in self.uuids else None
 
 
 class Firmware14(FakeFirmware):
@@ -138,7 +138,8 @@ class AgendaWrites(unittest.TestCase):
         self.assertEqual(data[:2], bytes([1, 7]))
         self.assertEqual(struct.unpack_from("<IH", data, 2), (int(NOW), 30))
         self.assertEqual(tuple(data[8:11]), zrings.KINDS["pickup"][0])
-        self.assertEqual(tuple(data[11:14]), (0xFF, 0, 0xFF))  # no sound, no warning, never rings: glanced does those
+        self.assertEqual(tuple(data[11:14]), (0xFF, 10, 0xFF))  # a silent label at 10 minutes; glanced rings it
+        self.assertEqual(zrings.agenda_bytes(7, NOW, 0, "timer", "TIMER")[12], 0)  # the countdown's own pulse only
         self.assertEqual(data[14:], b"PICKUP")
 
     def test_changes_only_and_stable_ids(self):
@@ -165,6 +166,34 @@ class AgendaWrites(unittest.TestCase):
         agenda.reset()  # a new link: all of it again
         asyncio.run(agenda.sync(write, agenda.wanted([a, c])))
         self.assertEqual(sorted(w[1] for w in writes), [1, 3])
+
+    def test_one_refused_doesnt_hold_up_the_rest(self):
+        writes = []
+
+        async def write(char, data):
+            if data[1] == 1:
+                raise RuntimeError("refused")
+            writes.append(data[1])
+        agenda = zrings.Agenda()
+        entries = [("item:a", NOW + 60, 0, "timer", "TIMER"), ("item:b", NOW + 120, 0, "pickup", "PICKUP")]
+        with self.assertRaises(RuntimeError):
+            asyncio.run(agenda.sync(write, agenda.wanted(entries)))
+        self.assertEqual((writes, sorted(agenda.sent)), ([2], [2]))  # a is tried again next time
+
+        async def gone(char, data):
+            raise ConnectionError("clock not connected")
+        with self.assertRaises(ConnectionError):
+            asyncio.run(agenda.sync(gone, agenda.wanted(entries)))
+
+    def test_whats_on_now_never_pushes_out_whats_coming(self):
+        clock = make_clock(tempfile.mkdtemp())
+        clock.events = [(f"long{i}", NOW - 3600 * (i + 2), "Long", NOW + 3600 * 5) for i in range(3)]
+        clock.unread.items = [{"id": "p1", "kind": "pickup", "due": NOW + 600}]
+        got = [k for k, *_ in zrings.agenda_entries(clock, NOW)]
+        self.assertEqual(got[-1], "item:p1")  # soonest first, as sent
+        with mock.patch.object(zrings, "MAX_ENTRIES", 2):
+            got = [k for k, *_ in zrings.agenda_entries(clock, NOW)]
+        self.assertEqual(got, [f"cal:long0|{int(NOW - 7200)}", "item:p1"])  # the latest begun fills the room left
 
 
 class SessionLights(unittest.TestCase):
@@ -299,6 +328,7 @@ class FeedSteps(unittest.TestCase):
         self.assertEqual(start({"clocked_in": True, "since": "11:30 pm", "minutes": 590}, now), at(23, 30, 15))
         self.assertEqual(start({"clocked_in": True, "since": "", "minutes": 30}, now), at(8, 50))  # rough
         self.assertEqual(start({"clocked_in": True, "since": "13:70 pm", "minutes": 30}, now), at(8, 50))
+        self.assertEqual(start({"clocked_in": True, "since": "9:50 am", "minutes": 30}, now), at(8, 50))  # zone off
         self.assertEqual(start({"clocked_in": False, "since": "", "minutes": 0}, now), 0)
         self.assertEqual(start({"ok": True}, now), 0)
 
@@ -346,19 +376,61 @@ class FeedSteps(unittest.TestCase):
             self.assertEqual(len(fetched), 2)
         self.assertEqual(self.fw.sent(zrings.RINGS_CHR)[0][:3], bytes([1, 2, 1]))
 
-    def test_a_paint_that_fails_isnt_tried_again_on_that_link(self):
+    def weather_ready(self):
         self.feed.hours = [(zrings.forecast.hour_start(time.time()), 50, 0)]
         self.feed.hours_at = time.time()
         self.clock.forecast_cfg = {"latitude": 1, "longitude": 2}
 
+    def test_a_paint_that_fails_is_tried_again_later(self):
+        self.weather_ready()
+        writes = []
+
         async def refuse(char, data, response=True):
-            raise RuntimeError("too long for the MTU")
+            writes.append(data)
+            raise RuntimeError("write failed")
         self.fw.write_gatt_char = refuse
-        with self.assertLogs("glanced.zrings", "WARNING"):
+        now = time.time()
+        with self.assertLogs("glanced.zrings", "WARNING") as logs:
+            asyncio.run(self.feed.weather(now))
+            asyncio.run(self.feed.weather(now + 5))
+            asyncio.run(self.feed.weather(now + zrings.PAINT_RETRY_S + 1))
+        self.assertEqual((len(writes), len(logs.output)), (2, 1))  # retried after a minute, logged once
+
+    def test_no_paint_on_a_small_mtu(self):
+        self.weather_ready()
+        self.fw.services.mtu = 23
+        with self.assertLogs("glanced.zrings", "WARNING") as logs:
             asyncio.run(self.feed.weather(time.time()))
-        self.assertTrue(self.feed.paint_failed)
-        self.feed.reset()
-        self.assertFalse(self.feed.paint_failed)
+            asyncio.run(self.feed.weather(time.time() + 5))
+        self.assertEqual((self.fw.writes, len(logs.output)), ([], 1))
+        self.assertIn("MTU is 23", logs.output[0])
+        self.fw.services.mtu = 247  # BlueZ had it late
+        asyncio.run(self.feed.weather(time.time() + 10))
+        self.assertEqual(len(self.fw.sent(zrings.RINGS_CHR)), 1)
+        self.assertEqual(self.feed.json()["failing"], [])
+
+    def test_a_failed_fetch_is_tried_again_soon(self):
+        self.clock.forecast_cfg = {"latitude": 1, "longitude": 2}
+        tries = []
+
+        async def fetch_hours(http, cfg):
+            tries.append(1)
+            raise OSError("no network")
+        now = time.time()
+        with mock.patch.object(zrings, "fetch_hours", fetch_hours), self.assertLogs("glanced.zrings", "WARNING"):
+            asyncio.run(self.feed.weather(now, http=object()))
+            asyncio.run(self.feed.weather(now + 60, http=object()))
+            asyncio.run(self.feed.weather(now + zrings.FORECAST_RETRY_S + 1, http=object()))
+        self.assertEqual(len(tries), 2)
+
+    def test_odd_data_in_one_part_leaves_the_others(self):
+        self.feed.hours = [(zrings.forecast.hour_start(time.time()), "warm", 0)]
+        self.feed.hours_at = time.time()
+        self.clock.forecast_cfg = {"latitude": 1, "longitude": 2}
+        with self.assertLogs("glanced.zrings", "WARNING"):
+            asyncio.run(self.feed.step(time.time()))
+        self.assertEqual(len(self.fw.sent(zrings.SESSIONS_CHR)), 1)
+        self.assertEqual(self.feed.json()["failing"], ["weather ring"])
 
     def test_no_forecast_section_paints_nothing(self):
         asyncio.run(self.feed.weather(time.time()))
