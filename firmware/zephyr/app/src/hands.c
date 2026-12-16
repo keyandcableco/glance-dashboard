@@ -1,12 +1,15 @@
 /*
  * The hands. One Lavet-type stepper (motor A in stock's code): its coil sits between P0.28 and
  * P0.30, and each step is a 35 ms pulse with the polarity flipped from the last one (one end high,
- * the other low), then both low. Stock's tick is 35 ms on, 35 ms off. Measured on the family clock
- * (2026-12-15): 1080 steps turn the minute hand once, so 12 hours is 12960 steps. The gearing
- * turns the hour hand with it. Steps go in threes, 3 back to back every 10 s, as stock does (its
- * 10 s timer and its 4320 counts per 12 h): with the face on, a lone step often doesn't move the
- * hands (seen on the bench), a run of them does. The second coil (P0.16/P0.17, motor B in
- * stock's code) moved nothing on the bench, and this file leaves it alone.
+ * the other low), then both low. Stock's tick is 35 ms on, 35 ms off. As stock counts, and as seen
+ * on the family clock once reassembled (2026-12-15, the minute hand 18 degrees a minute at 3 steps
+ * per 10 s): each step turns the minute hand 1 degree, 360 an hour, 4320 per 12 hours, one step
+ * every 10 s. (An earlier bench reading of 1080 an hour is believed to be the hands slipping on
+ * their shafts before they were pressed on firmly; then lone steps also stalled with the face on.
+ * Lone steps every 10 s with the hands pressed on firmly are still to be watched for an hour; if
+ * they miss, set BURST back to 3 every 30 s.) The gearing turns the hour hand with it. The second coil
+ * (P0.16/P0.17, motor B in stock's code) moved nothing on the bench, and this file leaves it
+ * alone.
  *
  * No homing yet: stock's IR sensor (emitter P0.14, receiver P0.31) didn't show a home mark on the
  * bench, and its emitter switched on during steps stopped the motor. So the position is set by
@@ -16,8 +19,8 @@
  * hands wait to be told again.
  *
  * The hands run forward only. When they're ahead of the time by under 15 minutes they wait;
- * otherwise they run forward round to it without pause (at most 12960 steps, about 15 minutes),
- * then go back to bursts of 3 every 10 s.
+ * otherwise they run forward round to it without pause (at most 4320 steps, about 5 minutes), then
+ * go back to a step every 10 s.
  *
  * The characteristic needs no pairing, like the time one and SMP: fine on the bench, not for a
  * clock anyone can walk up to.
@@ -35,19 +38,19 @@
 #define PIN_COIL_A 28
 #define PIN_COIL_B 30
 #define PIN_IR_EMITTER 14
-#define STEPS_12H 12960u
-#define STEPS_PER_MIN 18u                   /* 1080 an hour */
+#define STEPS_12H 4320u
+#define STEPS_PER_MIN 6u                    /* 360 an hour: 1 degree of the minute hand */
 #define PULSE_MS 35
 #define REST_MS 35
-#define BURST 3                             /* steps at a time, every 10 s */
+#define BURST 1                             /* steps at a time, every 10 s */
 #define WAIT_AHEAD (15u * STEPS_PER_MIN)    /* ahead by less than this: wait, don't run round */
 #define UNKNOWN 0xFFFFu
 #define PIN_CNF_OUT_HIGH_DRIVE ((GPIO_PIN_CNF_DIR_Output << GPIO_PIN_CNF_DIR_Pos) | \
 				(GPIO_PIN_CNF_INPUT_Disconnect << GPIO_PIN_CNF_INPUT_Pos) | \
 				(GPIO_PIN_CNF_DRIVE_H0H1 << GPIO_PIN_CNF_DRIVE_Pos))
 
-/* In retained RAM: the position in steps from 12:00, 0..12959. */
-#define POS_MAGIC 0x48414E44u
+/* In retained RAM: the position in steps from 12:00, 0..4319. */
+#define POS_MAGIC 0x484E4432u               /* 'HND2': steps of 1/4320; older records read unknown */
 #define R RETAINED
 /* Which coil end the next pulse drives, kept apart from pos so setting the hands doesn't change it:
  * a pulse with the same polarity as the last one doesn't move a Lavet motor. Flipped before each
@@ -85,7 +88,7 @@ static uint32_t target_get(void)
 	if (!face_local_time(&sod)) {
 		return UNKNOWN;
 	}
-	return (sod % 43200u) * 3u / 10u;
+	return (sod % 43200u) / 10u;
 }
 
 static void coils_off(void)
@@ -122,7 +125,7 @@ static void hands_thread(void *a, void *b, void *c)
 	if (p == UNKNOWN) {
 		printk("hands: position unknown, waiting to be told where they point\n");
 	} else {
-		printk("hands: at step %u (%u:%02u)\n", p, p / 1080 ? p / 1080 : 12, p / 18 % 60);
+		printk("hands: at step %u (%u:%02u)\n", p, p / 360 ? p / 360 : 12, p / 6 % 60);
 	}
 	for (;;) {
 		p = pos_get();

@@ -16,7 +16,7 @@ from bleak import BleakClient, BleakScanner
 
 HANDS_CHR = "3c0a1f11-6d2e-4b8a-9c1d-5e7f8a9b0c1d"
 FAMILY_CLOCK = "F6:E0:EB:4A:DC:85"
-STEPS_PER_MIN = 18
+STEPS_PER_MIN = 6
 
 
 def hands_minutes(text):
