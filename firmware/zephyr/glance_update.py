@@ -11,6 +11,7 @@ confirms itself after a minute with Bluetooth up and its heartbeat fresh (0.6.1+
 it resets itself at 2 minutes (or the watchdog resets it) and MCUboot swaps the old one back. The script waits for the clock to come back and says which image runs and whether it's
 confirmed. The time and the hands' position live in retained RAM and come through (0.5.0+); the
 time falls behind by the swap's length (about 13 s), so the script sets it again afterwards.
+glanced, which holds the family clock's link, lets go of it while this runs (zhold.py).
 """
 import argparse
 import re
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import zhold
 
 HERE = Path(__file__).resolve().parent
 SMPMGR = Path.home() / ".venvs/smp/bin/smpmgr"
@@ -84,6 +87,11 @@ def main():
         sys.exit(f"no image at {image} (build first, or pass --build)")
     new, new_hash = image_info(image)
 
+    with zhold.borrowed(a.address):  # glanced lets go of the clock meanwhile (zhold.py)
+        send(a, image, new, new_hash)
+
+
+def send(a, image, new, new_hash):
     before = slot0(a.address)
     if before is None:
         sys.exit(f"{a.address} didn't answer: is the clock on and advertising as 'Glance Z'?")

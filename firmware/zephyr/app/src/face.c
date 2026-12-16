@@ -40,6 +40,7 @@
 #include "sound.h"
 #include "timers.h"
 #include "messages.h"
+#include "shows.h"
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/init.h>
@@ -386,6 +387,18 @@ static void draw_message(const struct message *m, int off)
 	display_set_columns(cols);
 }
 
+/* A show's name on the matrix: centred, or scrolling when it's too wide. */
+static void draw_label(const char *s, int64_t t)
+{
+	struct message m = {0};
+
+	for (; *s && m.len < MSG_LEN; s++) {
+		m.text[m.len++] = *s;
+		m.width += glyph_width(*s) + 1;
+	}
+	draw_message(&m, m.width <= 33 ? -1 : (int)((t / COL_MS) % (m.width + 32)));
+}
+
 /* True if a message has the matrix now. */
 static bool draw_messages(int64_t up)
 {
@@ -521,6 +534,8 @@ static bool face_draw(void)
 	int64_t up = k_uptime_get();
 
 	draw_inner(up);
+	bool rang = false;
+
 	if (!set) {
 		int g[] = {-1, -1, -2, -1, -1};
 
@@ -565,7 +580,7 @@ static bool face_draw(void)
 			dot(2, start, 200 * k / 256, 200 * k / 256, 200 * k / 256);
 		}
 
-		bool rang = tv.timer && (tv.ringing || left <= 0);
+		rang = tv.timer && (tv.ringing || left <= 0);
 		bool show_timer = tv.timer && (!tv.watch || (up / 4000) % 2 == 0);
 
 		if (rang) {
@@ -592,12 +607,19 @@ static bool face_draw(void)
 			draw_text(g, ARRAY_SIZE(g));
 		}
 	}
+	const char *label;
+	bool show = shows_draw(up, rings, &label);     /* a light show takes the rings */
+	bool words = shows_draw_text(up, rings);       /* words over the top half */
+
+	if (label && !rang) {
+		draw_label(label, up);
+	}
 	for (unsigned int r = 0; r < 4; r++) {
 		for (unsigned int i = 0; i < 48; i++) {
 			display_set_ring(r, i, rings[r][i][0], rings[r][i][1], rings[r][i][2]);
 		}
 	}
-	return tv.timer || (tv.watch && tv.watch_running) || messages_count(NULL) > 0;
+	return tv.timer || (tv.watch && tv.watch_running) || messages_count(NULL) > 0 || show || words;
 }
 
 static void face_tick(struct k_work *w)

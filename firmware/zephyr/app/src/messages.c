@@ -27,6 +27,7 @@
 #include "face.h"
 #include "font5x8.h"
 #include "messages.h"
+#include "shows.h"
 #include "sound.h"
 
 static struct k_spinlock lock;
@@ -200,6 +201,12 @@ static ssize_t msg_write(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
 		face_control(p[1], -1);
 	} else if (p[0] == 5 && len == 2) {
 		face_control(-1, p[1]);
+	} else if (p[0] == 6 && len >= 2 && len <= 4 && (p[1] <= SHOW_COUNT || p[1] == 0xFF)) {
+		/* {6, show, seconds (u16 LE, optional)}: show 1..8, 0 = each in turn, 0xFF = stop */
+		shows_play(p[1] == 0xFF ? -1 : p[1], len == 4 ? sys_get_le16(p + 2) : len == 3 ? p[2] : 0);
+	} else if (p[0] == 7 && len >= 5) {
+		/* {7, passes, r, g, b, text...}: words round the rings; no text stops them */
+		shows_text(p + 5, len - 5, p + 2, p[1]);
 	} else {
 		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
 	}
