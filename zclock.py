@@ -154,7 +154,8 @@ def wanted(items, now):
     def due(item):
         return item.get("kind") not in WAIT_KINDS or item.get("done") or item.get("due", 0) <= now
     shown = [i for i in items if i.get("kind") != marker.KIND and due(i) and plain_text(unread.shown(i))]
-    shown.sort(key=lambda i: (i.get("kind") != "checkin", i.get("kind") == "claude", -i.get("time", 0)))
+    shown.sort(key=lambda i: (i.get("kind") != "checkin", i.get("kind") == "claude", i.get("kind") == "delivery",
+                              -i.get("time", 0)))  # a package gives way to what's due
     return shown[:MAX_SHOWN]
 
 

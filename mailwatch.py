@@ -55,8 +55,12 @@ async def watch(clock, cfg):
     packages = bool(cfg.get("deliveries")) and getattr(clock, "kind", None) == "zephyr"
     while True:
         await asyncio.sleep(POLL_SECONDS)
-        if packages and deliveries.expire(clock):
-            clock.changed.set()
+        if packages:
+            try:
+                if deliveries.expire(clock):
+                    clock.changed.set()
+            except Exception as e:  # a full disk: the watch goes on
+                log.warning("%s: deliveries not tidied: %s", clock.name, e)
         try:
             size = os.path.getsize(inbox)
         except OSError:
@@ -74,11 +78,15 @@ async def watch(clock, cfg):
             continue
         offset = size
         for msg in split_mbox(chunk):
-            info = deliveries.read(msg) if packages else None
-            if info:
-                if deliveries.note(clock, info):
-                    clock.changed.set()
-                continue
+            if packages:
+                try:
+                    info = deliveries.read(msg)
+                    if info:
+                        if deliveries.note(clock, info):
+                            clock.changed.set()
+                        continue
+                except Exception as e:  # an email it can't make sense of mustn't stop the watch, or the sales
+                    log.warning("%s: a delivery email not read: %s", clock.name, e)
             alert = alert_for(msg, cfg)
             if not alert:
                 continue

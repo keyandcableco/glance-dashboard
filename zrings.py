@@ -127,7 +127,7 @@ def agenda_entries(clock, now):
         if now - SHOWN_AFTER_S <= due <= now + AHEAD_S:
             out.append((f"item:{item['id']}", due, 0, kind, KINDS[kind][1]))
     for item in clock.unread.items:
-        window = deliveries.agenda_window(item)
+        window = deliveries.agenda_window(item, now)
         if window and window[1] > now and window[0] <= now + AHEAD_S:
             out.append((f"delivery:{item.get('tracking')}", window[0], round((window[1] - window[0]) / 60), "delivery",
                         KINDS["delivery"][1]))

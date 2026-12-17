@@ -37,6 +37,7 @@ import time
 
 import aiohttp
 
+import deliveries
 import forecast
 import marker
 import ringwords
@@ -237,7 +238,8 @@ def why_not(clock, now, cue=False):
         return "on battery"
     if clock.ring_unknown or (clock.ring and clock.ring[0] > now - RANG_S and not (cue and clock.ring[0] > now)):
         return "a countdown"
-    if not cue and any(entry[0] != "gtd" and not str(entry[0]).startswith("claude:") for entry in clock.shown.values()):
+    if not cue and any(entry[0] != "gtd" and not str(entry[0]).startswith(("claude:", deliveries.ID_PREFIX))
+                       for entry in clock.shown.values()):
         return "a message"
     if not TOP_OF_HOUR_S <= now % 3600 <= 3600 - BEFORE_HOUR_S:  # local hours start on the UTC hour here
         return "the top of the hour"

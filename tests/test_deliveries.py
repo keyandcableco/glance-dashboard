@@ -20,6 +20,7 @@ import deliveries  # noqa: E402
 import mailwatch  # noqa: E402
 import zclock  # noqa: E402
 import zrings  # noqa: E402
+import zshows  # noqa: E402
 from test_zclock import make_clock  # noqa: E402
 
 TRACK = "1Z999AA10123456784"  # UPS's own example number
@@ -60,12 +61,22 @@ class Reading(unittest.TestCase):
 
     def test_not_a_package(self):
         self.assertIsNone(deliveries.read(ups("Your Package is Coming Today", [TRACK], sender="Shop <shop@example.com>")))
+        self.assertIsNone(deliveries.read(ups("Your Package is Coming Today", [TRACK], sender="UPS fans <x@groups.com>")))
         self.assertIsNone(deliveries.read(ups("UPS My Choice: new features", ["Sign up today"])))
+
+    def test_odd_ones(self):
+        later = deliveries.read(ups("Your package will be delivered tomorrow", ["arriving tomorrow", TRACK]))
+        self.assertEqual(later["state"], "day")                              # "will be delivered" isn't delivered
+        late = deliveries.read(ups("Your Package Has Shipped", ["between 9:00 PM - 12:00 AM", TRACK]))
+        self.assertIsNone(late["window"])                                    # past midnight: no window
+        bad = deliveries.read(ups("UPS Ship Notification", ["Scheduled Delivery Date: Friday, 13/45/2026", TRACK],
+                                  html=False))
+        self.assertEqual((bad["state"], bad["day"]), ("window", None))
 
     def test_words(self):
         self.assertEqual(deliveries.words((705, 885)), "UPS 11:45-2:45")
         self.assertEqual(deliveries.words((0, 720)), "UPS 12:00-12:00")
-        self.assertEqual(deliveries.words(None), "UPS TODAY")
+        self.assertEqual(deliveries.words(None), "UPS PACKAGE")
 
 
 class OnTheClock(unittest.TestCase):
@@ -93,9 +104,28 @@ class OnTheClock(unittest.TestCase):
             self.assertTrue(deliveries.note(self.clock, deliveries.read(DELIVERED)))
         self.assertEqual((item["text"], item["color"], item["delivered"]), ("UPS DELIVERED", "LimeGreen", True))
         self.assertFalse(deliveries.note(self.clock, deliveries.read(TODAY)))     # an old email after: stays delivered
+        self.assertEqual(item["id"], "delivery:" + TRACK)
         self.assertFalse(deliveries.expire(self.clock, DAY))
         self.assertTrue(deliveries.expire(self.clock, DAY + datetime.timedelta(days=1)))
         self.assertEqual(self.items(), [])
+
+    def test_moved_to_another_day(self):
+        deliveries.note(self.clock, deliveries.read(TODAY))
+        moved = ups("UPS Update: New Scheduled Delivery Date", ["Scheduled Delivery Date: Friday, 12/18/2026", TRACK],
+                    html=False)
+        deliveries.note(self.clock, deliveries.read(moved))
+        (item,) = self.items()
+        self.assertEqual((item["day"], item["window"], item["text"]), ("2026-12-18", None, "UPS PACKAGE"))
+
+    def test_gives_way_and_lets_the_rings_play(self):
+        deliveries.note(self.clock, deliveries.read(TODAY))
+        now = datetime.datetime(2026, 12, 16, 9, 20).timestamp()
+        self.clock.unread.items.append({"id": "p", "kind": "pickup", "text": "PICKUP SAM", "due": now - 60, "time": 1})
+        self.assertEqual([i["id"] for i in zclock.wanted(self.clock.unread.items, now)], ["p", "delivery:" + TRACK])
+        self.clock.ready = self.clock.client.is_connected = True
+        self.clock.ring_unknown = False
+        self.clock.shown[4] = ("delivery:" + TRACK, b"")
+        self.assertIsNone(zshows.why_not(self.clock, now))
 
     def test_agenda(self):
         deliveries.note(self.clock, deliveries.read(TODAY))
@@ -104,6 +134,8 @@ class OnTheClock(unittest.TestCase):
         got = [e for e in zrings.agenda_entries(self.clock, now) if e[3] == "delivery"]
         self.assertEqual(got, [(f"delivery:{TRACK}", start, 180, "delivery", "UPS")])
         self.assertEqual([e for e in zrings.agenda_entries(self.clock, start + 181 * 60) if e[3] == "delivery"], [])
+        eve = datetime.datetime(2026, 12, 15, 23, 30).timestamp()      # the night before: not yet
+        self.assertEqual([e for e in zrings.agenda_entries(self.clock, eve) if e[3] == "delivery"], [])
         self.items()[0]["delivered"] = True
         self.assertEqual([e for e in zrings.agenda_entries(self.clock, now) if e[3] == "delivery"], [])
 
@@ -132,6 +164,11 @@ class FromTheInbox(unittest.TestCase):
     def test_on_and_off(self):
         self.assertEqual(self.run_watch({"deliveries": True}), (["UPS 11:45-2:45"], True))
         self.assertEqual(self.run_watch({}), ([], False))
+
+    def test_a_failure_doesnt_stop_the_watch(self):
+        with mock.patch.object(deliveries, "note", side_effect=OSError("disk full")), \
+                self.assertLogs("glanced.mail", "WARNING"):
+            self.assertEqual(self.run_watch({"deliveries": True}), ([], False))
 
 
 if __name__ == "__main__":
