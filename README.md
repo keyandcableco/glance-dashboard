@@ -327,14 +327,65 @@ messages, words and light shows on the rings, the agenda, the weather ring and C
   ("glance 2018.04.13 v6.1"), and only one clock runs it.
 - **The scripts are written for our clocks.** `glance_flash.py` refuses any chip but our family clock
   (by its Bluetooth address in `config.toml`), and `build.sh` signs with our key, which isn't in this
-  repo. To try it you'd make your own MCUboot signing key and change that check. We don't publish
-  prebuilt images.
+  repo. To try it you'd make your own signing key and name your clock in `config.toml`
+  ([below](#trying-it-on-your-own-clock)). We don't publish prebuilt images.
 - **It does what our shop needs**, not everything the stock firmware did, and it can't take Glance's
   own app or packages.
 - **The LEDs are kept within what the stock firmware drove them at**, using each clock's own factory
   settings. Drive them harder at your own risk: the LED drivers can't report overheating.
 
 No warranty, as the license says. Questions and reports are welcome as issues.
+
+### Trying it on your own clock
+
+Not yet done on any clock but ours, so expect to adjust things. The scripts keep their tools and backups
+under your home folder, at the paths below.
+
+1. **Tools.** Two Python venvs: `~/.venvs/glance-swd` with `pyocd` and `intelhex` (the SWD scripts and
+   `build.sh`), and `~/.venvs/smp` with `smpmgr` (updates over Bluetooth). Nordic's nRF Connect SDK v3.4.3,
+   installed with `nrfutil sdk-manager` so it lands in `~/ncs/v3.4.3`. `arm-none-eabi-gcc`, to build the
+   small test firmware in `firmware/hello` (`make` there).
+2. **Tell the scripts which clock is yours.** `glance_flash.py` writes only to the clock that
+   `config.toml` names `family`. Add yours, commented out so `glanced` leaves it alone for now:
+   ```toml
+   # [clocks.family]
+   # address = "AA:BB:CC:DD:EE:FF"
+   ```
+   `~/.venvs/glance-swd/bin/python glance_swd.py check` shows the chip's address and whether it matched.
+3. **Back up both flash chips.** Wire the probe (see `SWD.md`), then:
+   ```bash
+   ~/.venvs/glance-swd/bin/python glance_swd.py dump
+   ```
+   That saves the nRF52832 to a dated folder under `~/glance-clock-swd`, which the next commands name as
+   `DIR`. The external flash can only be read by firmware running on the clock, so install the test
+   firmware and read it through that:
+   ```bash
+   ~/.venvs/glance-swd/bin/python glance_flash.py write firmware/hello/hello.hex --backup DIR --yes
+   ~/.venvs/glance-swd/bin/python glance_flash.py extdump
+   ```
+   From here the clock no longer runs Glance's firmware; `glance_flash.py restore DIR --yes` puts it back.
+4. **Make your own signing key.** MCUboot only starts firmware signed with the key it was built with.
+   `imgtool` comes with the SDK (`bootloader/mcuboot/scripts/imgtool.py`):
+   ```bash
+   imgtool keygen -k glance-mcuboot-p256.pem -t ecdsa-p256
+   ```
+   Keep it out of any repo and point the `key=` line in `firmware/zephyr/build.sh` at it.
+5. **Build and install.** `firmware/zephyr/build.sh` writes `build/glance-full.hex` (MCUboot and the
+   signed app). Install it over the probe:
+   ```bash
+   ~/.venvs/glance-swd/bin/python glance_flash.py write firmware/zephyr/build/glance-full.hex --backup DIR --yes
+   ```
+   The clock comes up advertising as "Glance Z".
+6. **Later updates go over Bluetooth**, signed with the same key:
+   ```bash
+   ~/.venvs/smp/bin/python firmware/zephyr/glance_update.py --build --address AA:BB:CC:DD:EE:FF
+   ```
+   An update that doesn't start rolls back to the one before.
+7. **Drive it from `glanced`.** Uncomment the clock in `config.toml` and add `kind = "zephyr"` (see
+   `config.example.toml`).
+
+A clock only takes firmware signed with its owner's key, which is why we don't publish built images: one
+built by us wouldn't install on your clock.
 
 ## Files
 
