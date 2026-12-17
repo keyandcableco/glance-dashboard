@@ -57,6 +57,12 @@ class Version19(unittest.TestCase):
         self.clock.night_sent = None                       # a new link (learn_firmware): the flag again
         asyncio.run(self.clock.send_night(day))
         self.assertEqual(self.night_writes()[-1], bytes([9, 0]))
+        with unittest.mock.patch.object(self.clock, "_write", unittest.mock.AsyncMock(side_effect=OSError("refused"))):
+            with self.assertRaises(OSError):
+                asyncio.run(self.clock.send_night(night))
+        self.assertFalse(self.clock.night_sent)             # not taken as sent: tried again next look
+        asyncio.run(self.clock.send_night(night))
+        self.assertEqual(self.night_writes()[-1], bytes([9, 1]))
 
     def test_truck(self):
         deliveries.note(self.clock, deliveries.read(TODAY))
