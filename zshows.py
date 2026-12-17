@@ -16,6 +16,13 @@ the shop opens (within OPENING_S); with the panel's Forecast switch on, a foreca
 3PM", NWS only) joins them too. All of those are words: only with the Words switch on. The words that take turns
 go round one by one.
 
+Cues come ahead of all that, whatever the switches say: the sale bell (a party show when an email rule with
+bell = true rings, zclock.ZClock.alert) and the hyperfocus nudge (Greg, 2026-12-16: on the newest running started
+marker, at 1 hour the aurora show then STRETCH in amber, at 2 hours the aurora then WATER in red, in step with ring
+1's own amber and red). A cue waits only for quiet hours, the battery, a countdown ringing, the top of the hour and
+whatever the rings play already; not for a message, so an email left unread can't hold it back for hours. One that
+can't play within its keep (CUE_KEEP_S) is dropped.
+
 The rings are left alone while the clock has more to say: a message other than the GTD item or one of
 Claude's questions, which can wait for hours (a check-in, a pickup, a passing alert...), a countdown on its timer (or one that rang within RANG_S), its quiet
 hours, and round the top of the hour (the firmware's own little show). Once the clock is free again they
@@ -31,6 +38,7 @@ import time
 import aiohttp
 
 import forecast
+import marker
 import ringwords
 import zclock
 
@@ -46,6 +54,8 @@ BEFORE_HOUR_S = 75     # nothing starts so late that it runs into it (the longes
 LOOK_S = 5
 WEATHER_EVERY_S = 30 * 60
 TEXT_LEN = 64          # shows.c keeps this many letters
+NUDGES = ((3600, "STRETCH", (255, 130, 0)), (7200, "WATER", (255, 30, 0)))  # ring 1 turns amber at 1 h, red at 2 h
+NUDGE_LATE_S = 15 * 60  # a nudge found later than this past its time (glanced was down) isn't played
 COL_MS, WINDOW = 110, 25  # shows.c: the words move a column every 110 ms through 25 across the top half
 SHOWS = ("rainbow", "fire", "rain", "snow", "party", "aurora", "comets", "ripple")  # the firmware's 1..8
 ROUND = ("rainbow", "fire", "party", "aurora", "comets", "ripple")
@@ -216,17 +226,18 @@ def words_of(source, now):
     return (text, zclock.rgb(said[2])) if text.strip() else None
 
 
-def why_not(clock, now):
-    """Why the rings are left alone now, or None."""
+def why_not(clock, now, cue=False):
+    """Why the rings are left alone now, or None. A cue (the sale bell, a nudge) doesn't wait for a message, nor for
+    a countdown that's only running, but does for one ringing."""
     if not (clock.ready and clock.connected):
         return "not linked"
     if clock.in_quiet_hours(now):
         return "quiet hours"
     if getattr(clock, "power", None) == "battery":  # the battery's for the time and the alert
         return "on battery"
-    if clock.ring_unknown or (clock.ring and clock.ring[0] > now - RANG_S):
+    if clock.ring_unknown or (clock.ring and clock.ring[0] > now - RANG_S and not (cue and clock.ring[0] > now)):
         return "a countdown"
-    if any(entry[0] != "gtd" and not str(entry[0]).startswith("claude:") for entry in clock.shown.values()):
+    if not cue and any(entry[0] != "gtd" and not str(entry[0]).startswith("claude:") for entry in clock.shown.values()):
         return "a message"
     if not TOP_OF_HOUR_S <= now % 3600 <= 3600 - BEFORE_HOUR_S:  # local hours start on the UTC hour here
         return "the top of the hour"
@@ -253,6 +264,7 @@ class Rings:
         self.wet_was, self.failed = None, None
         self.last_turn = None
         self.busy_at = 0.0                   # monotonic time the clock was last seen busy
+        self.nudged = set()                  # (marker id, seconds) of the nudges already cued
 
     def switches(self):
         screens = getattr(self.source, "screens", None)
@@ -325,9 +337,45 @@ class Rings:
                 log.warning("%s: weather for the light shows: %s", self.clock.name, why)
             self.failed = why
 
+    def watch_focus(self, now):
+        """Cue the hyperfocus nudges (NUDGES) on the newest running started marker as it passes 1 and 2 hours."""
+        newest = marker.newest(self.clock.unread.items)
+        if not newest:
+            return
+        for after, word, rgb in NUDGES:
+            key = (newest.get("id"), after)
+            due = newest["start"] + after
+            if now >= due and key not in self.nudged:
+                self.nudged.add(key)
+                if now - due <= NUDGE_LATE_S:
+                    self.clock.cue(f"{word.lower()} at {after // 3600} h", [("show", "aurora"), ("words", (word, rgb))], now)
+
+    async def play_cue(self, now, mono):
+        """The next step of the oldest cue, if the clock can take one now; what was played, or None."""
+        cues = self.clock.cues
+        cues[:] = [c for c in cues if c["until"] > now and c["steps"]]
+        if not cues or why_not(self.clock, now, cue=True) or mono < self.clock.rings_until:
+            return None
+        cue = cues[0]
+        kind, what = cue["steps"].pop(0)
+        if kind == "show":
+            data, seconds, name = show_bytes(what), SHOW_S, what
+        else:
+            data, seconds, name = words_bytes(*what), text_seconds(what[0]), what[0]
+        await self.clock._write(zclock.MSG_CHR, data)
+        self.clock.rings_until = mono + seconds
+        self.clock.rings_playing = (name, now + seconds)
+        log.info("%s: rings: %s (%s)", self.clock.name, name, cue["why"])
+        return ("cue", name)
+
     async def step(self, now):
-        """Play this turn's show or words if it's their turn and the clock is free; what was played, or None."""
+        """Play a cue's next step, or this turn's show or words if it's their turn and the clock is free; what was
+        played, or None."""
         turn, mono = int(now // TURN_S), time.monotonic()
+        self.watch_focus(now)
+        played = await self.play_cue(now, mono)
+        if played:
+            return played
         shows_on, words_on = self.switches()
         said = self.words_in_turn(now, words_on)
         why = why_not(self.clock, now)

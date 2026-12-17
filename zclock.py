@@ -34,6 +34,8 @@ of stock's protocol:
 - On app 0.14 or later (its rings service is there, looked for on every link) the four rings each have a steady
   job fed from here (zrings.py): the agenda, how long, the weather and Claude's sessions. Then Claude's name
   tags stay off the messages (the sessions' lights show them) and so does ON BATTERY (the clock shows its own).
+- An alert with bell (an email rule with bell = true: a sale) cues the party show on the rings (zshows plays it
+  even over the message) and its message carries the drop-off box on 0.18.
 - On 0.18 or later (the running image's version is read over MCUmgr on every link) a message starts with its item's
   8x8 icon: a car on a pickup, a box on a drop-off, a pill on a check-in, an envelope on a text or an email, a calendar
   on an event, Claude's spark on a question; the agenda's entries get theirs in zrings.py.
@@ -103,6 +105,8 @@ SMP_WAIT_S = 5
 ICON_KINDS = {"pickup": zrings.CAR, "dropoff": zrings.BOX, "checkin": zrings.PILL, "claude": zrings.SPARK}
 ICON_SOURCES = {"mail": zrings.ENVELOPE, "text": zrings.ENVELOPE, "calendar": zrings.CALENDAR}
 PANEL_ICONS = dict(zip(range(1, 9), "🚗💊✉✨🔌🔋📦📅"))  # the panel's stand-ins for the clock's icons
+CUE_KEEP_S = 15 * 60  # a cue (zshows) that can't play within this (quiet hours, the battery) is dropped
+SALE_SHOW = "party"
 
 # stock's colour names (glance.proto) as RGB, at full strength: the LEDs show hue, the clock sets brightness
 COLORS = {
@@ -229,7 +233,9 @@ def message_bytes(mid, color, sound, text, icon=None):
 
 
 def icon_of(item):
-    """The 0.18 icon for an item's message (zrings' bytes), or None."""
+    """The 0.18 icon for an item's message (zrings' bytes), or None: a sale's (bell) is the box."""
+    if item.get("bell"):
+        return zrings.BOX
     return ICON_KINDS.get(item.get("kind")) or ICON_SOURCES.get(item.get("source"))
 
 
@@ -459,6 +465,7 @@ class ZClock:
         self.checkins = None             # checkins.Checkins, for the check-ins coming up on the agenda
         self.firmware = None             # the linked clock's version ("0.18.0"), read on every link; None if unread
         self.icons = False               # it's 0.18 or later: messages and agenda entries start with an icon
+        self.cues = []                   # what the rings play next, ahead of their turns (zshows.Rings.play_cue)
 
     # --- the link -----------------------------------------------------------------------------------
     @property
@@ -860,10 +867,18 @@ class ZClock:
         if fields.get("priority", "high") not in ("low", "medium", "high", "highest", "critical"):
             raise KeyError(fields["priority"])
 
+    def cue(self, why, steps, now=None, keep_s=CUE_KEEP_S):
+        """Something for the rings to play next (zshows): steps [("show", name) or ("words", (text, rgb))], in turn."""
+        now = time.time() if now is None else now
+        self.cues.append({"why": why, "steps": list(steps), "until": now + keep_s})
+
     async def alert(self, source, keep=False, flash=False, **fields):
         """Show an alert; with keep, also add it to the unread list (even if the clock is offline), where
-        the same text again counts up the item already there. True once shown."""
+        the same text again counts up the item already there. With bell (a sale), the party show too. True once
+        shown."""
         self.check_fields(fields)
+        if fields.get("bell"):
+            self.cue("sale", [("show", SALE_SHOW)])
         if keep:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
             await self.to_front(item, self.sound_of(fields))

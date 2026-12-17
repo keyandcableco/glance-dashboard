@@ -51,7 +51,8 @@ inbox = "~/.thunderbird/xxxxxxxx.default-release/ImapMail/imap.example.com/INBOX
 sender = "no-reply@example.com"
 rules = [
   # match = a regex on the subject; its first group, if any, is shown after the label
-  { match = '^New order \S+ from (.+)', label = "ORDER", color = "Lime", anim = "Pulse", sound = "Bells" },
+  # bell = true: a sale (a clock on our firmware plays the party show, and its message shows the box)
+  { match = '^New order \S+ from (.+)', label = "ORDER", color = "Lime", anim = "Pulse", sound = "Bells", bell = true },
   { match = '^New Service Request from (.+)', label = "REQUEST", color = "RoyalBlue", anim = "Wave", sound = "Radar" },
 ]
 

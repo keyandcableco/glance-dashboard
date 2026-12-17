@@ -36,7 +36,7 @@ class Unread:
     def add(self, fields, source, merge=False):
         """A new item; with merge, the same text from the same source again counts up the one already
         there and moves it to the end, so twenty texts from one person are one item, not twenty."""
-        kept = {k: fields[k] for k in ("text", "color", "anim") if k in fields}
+        kept = {k: fields[k] for k in ("text", "color", "anim", "bell") if k in fields}  # bell: a sale (mailwatch)
         item = next((i for i in self.items if i.get("source") == source and i.get("text") == kept.get("text")), None) \
             if merge else None
         if item:

@@ -1,6 +1,7 @@
 """Watch a Thunderbird inbox (its local mbox file) and turn matching emails into clock alerts.
 
-Configured per clock in config.toml [clocks.<name>.mail]: inbox path, sender, and subject rules.
+Configured per clock in config.toml [clocks.<name>.mail]: inbox path, sender, and subject rules. A rule with
+bell = true is a sale: on a clock on our firmware it also plays the party show, and its message carries the box.
 Thunderbird appends new mail to the mbox file; we read only the bytes added since last look.
 """
 import asyncio
@@ -26,7 +27,7 @@ def decode(value):
 
 
 def alert_for(msg, cfg):
-    """cfg: sender, rules [{match, label, color, anim, sound}]; first matching rule wins."""
+    """cfg: sender, rules [{match, label, color, anim, sound, bell}]; first matching rule wins."""
     if cfg["sender"].lower() not in decode(msg["From"]).lower():
         return None
     subject = " ".join(decode(msg["Subject"]).split())
@@ -35,7 +36,7 @@ def alert_for(msg, cfg):
         if m:
             who = (m.group(1) or "").strip() if m.groups() else ""
             look = {k: rule[k] for k in ("color", "anim", "sound", "priority") if k in rule}
-            return {"text": f"{{bell}} {rule['label']} {who}".strip()[:120], **look}
+            return {"text": f"{{bell}} {rule['label']} {who}".strip()[:120], **look, **({"bell": True} if rule.get("bell") else {})}
     return None
 
 
@@ -71,6 +72,8 @@ async def watch(clock, cfg):
             alert = alert_for(msg, cfg)
             if not alert:
                 continue
+            if getattr(clock, "kind", None) != "zephyr":  # a stock clock's notice has no bell
+                alert.pop("bell", None)
             try:
                 await clock.alert("mail", keep=True, **alert)
                 log.info("mail alert: %s", alert["text"])
