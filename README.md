@@ -346,7 +346,8 @@ under your home folder, at the paths below.
    installed with `nrfutil sdk-manager` so it lands in `~/ncs/v3.4.3`. `arm-none-eabi-gcc`, to build the
    small test firmware in `firmware/hello` (`make` there).
 2. **Tell the scripts which clock is yours.** `glance_flash.py` writes only to the clock that
-   `config.toml` names `family`. Add yours, commented out so `glanced` leaves it alone for now:
+   `config.toml` names `family` (the `FAMILY` line near its top sets that name), so use that name for
+   now. Add yours, commented out so `glanced` leaves it alone for now:
    ```toml
    # [clocks.family]
    # address = "AA:BB:CC:DD:EE:FF"
@@ -382,7 +383,9 @@ under your home folder, at the paths below.
    ```
    An update that doesn't start rolls back to the one before.
 7. **Drive it from `glanced`.** Uncomment the clock in `config.toml` and add `kind = "zephyr"` (see
-   `config.example.toml`).
+   `config.example.toml`). Here you can rename it to anything you like (`[clocks.kitchen]`, say):
+   `glanced` and Bluetooth updates don't care about the name. Only `glance_flash.py` does, so put
+   `family` back (or change its `FAMILY` line) before you next install over the probe.
 
 A clock only takes firmware signed with its owner's key, which is why we don't publish built images: one
 built by us wouldn't install on your clock.
