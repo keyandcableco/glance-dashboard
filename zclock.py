@@ -222,7 +222,10 @@ def looks(data):
 
 def message_bytes(mid, color, sound, text, icon=None):
     """A message as messages.c takes it: id, colour, sound, then up to 120 characters (a 0.18 icon first)."""
-    return bytes([1, mid, *color, sound]) + zrings.with_icon(icon, plain_text(text))[:120].encode()
+    words = plain_text(text)
+    if icon:  # the icon and its space take two of the 120: the words give way, not the icon
+        words = words[:118].rstrip()
+    return bytes([1, mid, *color, sound]) + zrings.with_icon(icon, words).encode()
 
 
 def icon_of(item):
@@ -296,7 +299,10 @@ def cbor(data):
             out.append(value)
         return (out if major == 4 else dict(zip(out[::2], out[1::2]))), i
 
-    value, _ = item(0)
+    try:
+        value, _ = item(0)
+    except (TypeError, RecursionError) as e:  # a text chunk that isn't text, a list as a map key, tags in tags
+        raise ValueError(f"bad CBOR: {e}") from None
     if isinstance(value, _Break):
         raise ValueError("CBOR break with nothing open")
     return value
@@ -523,6 +529,8 @@ class ZClock:
         try:
             async with self.lock:
                 self.firmware = await firmware_version(client)
+            if self.firmware is None:
+                log.warning("%s: firmware version not read: no image marked active", self.name)
         except Exception as e:  # not worth the link: it only means no icons
             log.warning("%s: firmware version not read: %s", self.name, str(e) or type(e).__name__)
         self.icons = version_tuple(self.firmware) >= zrings.ICONS_FROM

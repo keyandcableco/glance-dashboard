@@ -74,7 +74,8 @@ class Cbor(unittest.TestCase):
         self.assertEqual(c(b"\x9f\xf5\xf4\xf6\xff"), [True, False, None])
 
     def test_bad(self):
-        for data in (b"", b"\x62a", b"\xff", b"\xf9\x00\x00", b"\x82\x01\xff", b"\xbf\x01\xff", b"\x1f"):
+        for data in (b"", b"\x62a", b"\xff", b"\xf9\x00\x00", b"\x82\x01\xff", b"\xbf\x01\xff", b"\x1f",
+                     b"\x7f\x01\xff", b"\xa1\x80\x01", b"\xc1" * 5000):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 zclock.cbor(data)
 
@@ -119,6 +120,10 @@ class Learn(unittest.TestCase):
         old = b"\xbf" + tstr("images") + b"\x9f" + image(0, "0.17.0", True) + b"\xff\xff"
         asyncio.run(self.clock.learn_firmware(Firmware18(old)))
         self.assertEqual((self.clock.firmware, self.clock.icons), ("0.17.0", False))
+        none_active = b"\xbf" + tstr("images") + b"\x9f" + image(0, "0.18.0", False) + b"\xff\xff"
+        with self.assertLogs("glanced.zclock", "WARNING"):
+            asyncio.run(self.clock.learn_firmware(Firmware18(none_active)))
+        self.assertEqual((self.clock.firmware, self.clock.icons), (None, False))
         self.clock.firmware, self.clock.icons = "0.18.0", True
         with self.assertLogs("glanced.zclock", "WARNING"):
             asyncio.run(self.clock.learn_firmware(Firmware14()))  # no notify at all: an older bleak stand-in
@@ -158,6 +163,7 @@ class Messages(unittest.TestCase):
         self.clock.unread.items = []
         asyncio.run(self.clock.alert("mail", keep=True, text="X" * 130, color="Blue", sound="NoneSound"))
         self.assertEqual(self.texts(), ["\x03 " + "X" * 118])
+        self.assertEqual(zclock.message_bytes(1, (0, 0, 0), 0, "A" * 117 + " B", zrings.CAR)[6:], b"\x01 " + b"A" * 117)
         self.assertEqual(zclock.icon_of({"source": "calendar"}), zrings.CALENDAR)
         self.assertEqual(zclock.icon_of({"kind": "claude", "source": "claude"}), zrings.SPARK)
         self.assertIsNone(zclock.icon_of({"kind": "timer", "source": "timer"}))
