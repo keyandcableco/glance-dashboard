@@ -95,6 +95,7 @@ JOB_LINE_S = 3600       # time on the job shows from an hour on it
 JOB_RGB = (0xEF, 0xD2, 0x9B)  # marker.SCREEN_RGB, the started markers' pale gold
 SHIP_COLOR = "Lime"
 BENCH_COLOR = "Turquoise"
+BENCH_READY = ("preliminary check", "in progress")  # the shop app's bench_schedule.BENCH_READY; a blank is the first
 SHOP_EVERY_S = 120      # the shop app is asked this often (while the words are on)
 SHOP_TIMEOUT_S = 10
 SHOP_STALE_S = 15 * 60  # what it last said is used this long; past it, those lines go
@@ -198,17 +199,14 @@ def wet_wmo(code):
 
 
 def pick(turn, shows_on, words, wet=None, round_show=None):
-    """What the rings play on the turn-th TURN_S: ("show", name) or ("words",), or None. With both on, shows
-    on even turns and the words on odd ones; while it's wet, every other show is the weather. round_show (a
-    holiday's) plays in place of the round."""
-    if shows_on and words:
-        if turn % 2:
-            return ("words",)
-        turn //= 2
-    elif words:
-        return ("words",)
-    elif not shows_on:
+    """What the rings play on the turn-th TURN_S: ("show", name) or ("words",), or None. Shows on even turns
+    and the words on odd ones, each every 2 minutes whatever the other has; while it's wet, every other show is
+    the weather. round_show (a holiday's) plays in place of the round."""
+    if turn % 2:
+        return ("words",) if words else None
+    if not shows_on:
         return None
+    turn //= 2
     if wet:
         if turn % 2 == 0:
             return ("show", wet)
@@ -264,9 +262,10 @@ def at_time(epoch):
     return hour_name(epoch) if t.tm_min == 0 else f"{(t.tm_hour - 1) % 12 + 1}:{t.tm_min:02d}"
 
 
-def due_line(clock, now):
+def due_line(clock, now, events=None):
     """(text, rgb) for the next pickup, drop-off or hard stop due within DUE_AHEAD_S (or up to ringwords.LATE_S
-    late, one still to come first), or calendar event starting within it: BOB 6PM; or None."""
+    late, one still to come first), or calendar event starting within it (events, else the clock's: a mirror's
+    are its owner's): BOB 6PM; or None."""
     near = []
     for item in clock.unread.items:
         due = item.get("due")
@@ -274,7 +273,7 @@ def due_line(clock, now):
                 and not item.get("done") and -ringwords.LATE_S <= due - now <= DUE_AHEAD_S):
             name = short_name(item.get("name")) or pickups.KINDS[item["kind"]]["label"]
             near.append((due < now, due, name, item["kind"]))
-    for event in getattr(clock, "events", None) or []:
+    for event in (getattr(clock, "events", None) if events is None else events) or []:
         try:
             _, start, title, _ = event
         except (TypeError, ValueError):
@@ -292,6 +291,8 @@ def job_name(label):
     HARTLEY), SHOP for shop time, else JOB."""
     label = str(label or "")
     owner, mark, _ = label.partition("'s ")
+    if not mark:
+        owner, mark, _ = label.partition("' ")  # "Chris Jones' Fender"
     if mark and owner.split():
         return short_name(owner.split()[-1]) or "JOB"
     return "SHOP" if label.lower().startswith("shop") else "JOB"
@@ -335,13 +336,15 @@ def ship_line(orders):
 
 
 def bench_line(schedule):
-    """(text, rgb) for the first repair booked on the bench today (/api/schedule), or None: NEXT HARTLEY."""
+    """(text, rgb) for the first repair booked on the bench today (/api/schedule) with bench work to do now (not
+    waiting on the customer or parts; a finished one leaves the schedule), or None: NEXT HARTLEY."""
     if not isinstance(schedule, dict):
         return None
     for day in schedule.get("days") or []:
         if isinstance(day, dict) and day.get("day") == schedule.get("today"):
             for repair in day.get("repairs") or []:
-                words = str(repair.get("customer") or "").split() if isinstance(repair, dict) else []
+                ready = isinstance(repair, dict) and " ".join(str(repair.get("status") or "").lower().split()) in BENCH_READY
+                words = str(repair.get("customer") or "").split() if ready else []
                 name = short_name(words[-1]) if words else ""
                 if name:
                     return f"NEXT {name}", zclock.rgb(BENCH_COLOR)
@@ -443,7 +446,7 @@ class Rings:
         if typed:
             return [typed]
         job = self.shop_job(now)
-        said = [due_line(self.clock, now), job_line(self.clock, job, now)]
+        said = [due_line(self.clock, now, getattr(self.source, "events", None)), job_line(self.clock, job, now)]
         full_forecast = self.switch("forecast") and self.nws and self.values
         if not full_forecast:  # the full line says when rain or snow comes already
             said.append(wet_line(self.values, self.fetched, now, self.nws))
@@ -461,7 +464,7 @@ class Rings:
 
     async def fetch_shop(self, http, now):
         """Read the shop app's clock, orders and schedule every SHOP_EVERY_S, if the clock has one ([shop_app] url).
-        One it can't reach isn't asked the rest this time round, so a step waits at most SHOP_TIMEOUT_S on it."""
+        One it can't reach isn't asked the rest this time round. watch runs it beside the steps, never holding them."""
         url = getattr(self.clock, "shop_url", None) or getattr(self.source, "shop_url", None)
         if not url or now < self.shop_next:
             return
@@ -476,6 +479,9 @@ class Rings:
                 break
             except ValueError:
                 data = None
+            except Exception as e:  # a bad url in config.toml...: logged, and the words go on without it
+                failed = f"{type(e).__name__}: {e}"
+                break
             if isinstance(data, dict):
                 self.shop[key] = (data, now)
             else:
@@ -605,21 +611,26 @@ async def watch(clock, weather=None, open_cfg=None):
         hours = None
     rings = Rings(clock, weather, hours)
     failed = None
+    shop = None  # the shop app's read, beside the steps: a slow shop app can't hold up a cue
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
-        while True:
-            await asyncio.sleep(LOOK_S)
-            now = time.time()
-            if rings.wanted_weather():
-                await rings.fetch_weather(http, now)
-            if rings.switches()[1]:
-                await rings.fetch_shop(http, now)
-            try:
-                await rings.step(now)
-                failed = None
-            except ConnectionError:
-                pass
-            except Exception as e:  # an app older than 0.9.0 refuses the shows
-                why = str(e) or type(e).__name__
-                if why != failed:
-                    log.warning("%s: light show not played: %s", clock.name, why)
-                failed = why
+        try:
+            while True:
+                await asyncio.sleep(LOOK_S)
+                now = time.time()
+                if rings.wanted_weather():
+                    await rings.fetch_weather(http, now)
+                if rings.switches()[1] and (shop is None or shop.done()):
+                    shop = asyncio.create_task(rings.fetch_shop(http, now))
+                try:
+                    await rings.step(now)
+                    failed = None
+                except ConnectionError:
+                    pass
+                except Exception as e:  # an app older than 0.9.0 refuses the shows
+                    why = str(e) or type(e).__name__
+                    if why != failed:
+                        log.warning("%s: light show not played: %s", clock.name, why)
+                    failed = why
+        finally:
+            if shop is not None:
+                shop.cancel()  # before its session closes

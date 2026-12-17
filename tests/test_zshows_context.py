@@ -4,6 +4,7 @@ timed thing, time on the job, rain or snow, orders to ship, the next repair on t
     .venv/bin/python -m unittest discover -s tests
 """
 import asyncio
+import contextlib
 import sys
 import tempfile
 import time
@@ -29,9 +30,11 @@ def at(h, mi=0, s=0):
 NOW = at(14, 10)
 GOLD, LIME, TURQ, BLUE = zrings.KINDS["pickup"][0], zclock.rgb("Lime"), zclock.rgb("Turquoise"), zclock.rgb("CornflowerBlue")
 SCHEDULE = {"today": "2026-12-17", "days": [
-    {"day": "2026-12-17", "repairs": [{"customer": "Dana A Hartley", "instrument": "Rhodes Mark I"},
-                                      {"customer": "Dee Ostrander", "instrument": "Kurzweil K2vx"}]},
-    {"day": "2026-12-18", "repairs": [{"customer": "Sid Quill"}]}]}
+    {"day": "2026-12-17", "repairs": [{"customer": "Pat Dunmore", "status": "Waiting on parts"},
+                                      {"customer": "Dana A Hartley", "instrument": "Rhodes Mark I",
+                                       "status": "Preliminary  check"},
+                                      {"customer": "Dee Ostrander", "status": "in progress"}]},
+    {"day": "2026-12-18", "repairs": [{"customer": "Sid Quill", "status": "in progress"}]}]}
 
 
 class Switches:
@@ -89,6 +92,7 @@ class Lines(unittest.TestCase):
 
     def test_job_name(self):
         self.assertEqual(zshows.job_name("Dana A Hartley's Rhodes Mark I"), "HARTLEY")
+        self.assertEqual(zshows.job_name("Chris Jones' Fender Twin"), "JONES")
         self.assertEqual(zshows.job_name("Shop time"), "SHOP")
         self.assertEqual(zshows.job_name("an instrument since deleted"), "JOB")
         self.assertEqual(zshows.job_name(None), "JOB")
@@ -126,13 +130,16 @@ class Lines(unittest.TestCase):
         self.assertIsNone(zshows.bench_line({"today": "2026-12-19", "days": SCHEDULE["days"]}))
         self.assertIsNone(zshows.bench_line({"today": "2026-12-17", "days": [{"day": "2026-12-17", "repairs": []}]}))
         self.assertIsNone(zshows.bench_line({"today": "2026-12-17", "days": [{"day": "2026-12-17", "repairs": ["x"]}]}))
+        waiting = {"today": "2026-12-17", "days": [{"day": "2026-12-17", "repairs": SCHEDULE["days"][0]["repairs"][:1]}]}
+        self.assertIsNone(zshows.bench_line(waiting))                               # waiting on parts: not next
         self.assertIsNone(zshows.bench_line(None))
 
     def test_each_line_reads_in_a_second_or_two(self):
         """Greg's 2026-12-16 rule: a name and a time or a count, no more than about a dozen characters."""
         self.clock.unread.items = [pickup("Bartholomew Featherstonehaugh - Juno 106", at(15, 45))]
         lines = [zshows.due_line(self.clock, NOW)[0], zshows.job_name("Featherstonehaugh's Juno"),
-                 zshows.bench_line({"today": "d", "days": [{"day": "d", "repairs": [{"customer": "Al Featherstonehaugh"}]}]})[0],
+                 zshows.bench_line({"today": "d", "days": [{"day": "d", "repairs": [
+                     {"customer": "Al Featherstonehaugh", "status": "in progress"}]}]})[0],
                  zshows.wet_line(["Cloudy", "Thunderstorms"], (NOW // 3600) * 3600, NOW)[0]]
         for line in lines:
             self.assertLessEqual(len(line), 15, line)
@@ -186,6 +193,14 @@ class InTurn(unittest.TestCase):
         self.clock.screens = Switches(forecast=True)
         self.rings.values, self.rings.temps, self.rings.fetched = ["Cloudy", "Rain"], [50, 49], NOW
         self.assertEqual(self.texts(), ["50F CLOUDY - RAIN AT 3PM"])
+
+    def test_a_mirror_uses_its_owners_events(self):
+        owner = make_clock(self.tmp.name)
+        owner.screens, owner.message = Switches(), self.clock.message
+        owner.events = [("u1", at(15), "Okafor call", at(16))]
+        self.clock.owner, self.clock.events = owner, []
+        rings = zshows.Rings(self.clock)
+        self.assertEqual([t for t, _ in rings.words_in_turn(NOW, True)], ["OKAFOR 3PM"])
 
     def test_weather_read_with_words_alone(self):
         self.clock.screens = Switches(screensaver=False)
@@ -256,6 +271,35 @@ class FetchShop(unittest.TestCase):
         with self.assertLogs("glanced.zshows", "WARNING"):
             self.fetch(http)
         self.assertEqual(self.rings.shop, {})
+
+    def test_anything_odd_is_logged_not_raised(self):
+        self.clock.shop_url = 8001                                                  # not a url: .rstrip fails
+        with self.assertLogs("glanced.zshows", "WARNING"):
+            self.fetch(FakeHttp({}))
+        self.assertEqual(self.rings.shop, {})
+
+    def test_watch_reads_the_shop_app_beside_the_steps(self):
+        """A slow shop app doesn't hold up the steps (cues, nudges): watch runs the read as a task of its own."""
+        steps, started = [], asyncio.Event()
+
+        async def slow(http, now):
+            started.set()
+            await asyncio.sleep(3600)
+
+        async def run():
+            with mock.patch.object(zshows, "LOOK_S", 0), \
+                    mock.patch.object(zshows.Rings, "fetch_shop", lambda self, http, now: slow(http, now)), \
+                    mock.patch.object(zshows.Rings, "step", lambda self, now: steps.append(now) or asyncio.sleep(0)), \
+                    mock.patch.object(zshows.Rings, "switches", lambda self: (False, True)):
+                task = asyncio.create_task(zshows.watch(self.clock))
+                await started.wait()
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        asyncio.run(run())
+        self.assertGreater(len(steps), 3)
 
     def test_no_shop_app(self):
         self.clock.shop_url = None

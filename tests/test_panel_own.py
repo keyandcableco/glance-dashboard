@@ -94,7 +94,7 @@ class RingsForThePanel(unittest.TestCase):
 
     def test_playing_and_paused(self):
         rings = zshows.Rings(self.clock)
-        noon = time.mktime((2026, 12, 16, 12, 5, 30, 0, 0, -1))
+        noon = time.mktime((2026, 12, 16, 12, 4, 30, 0, 0, -1))  # an even minute: a show's turn
         what = self.step(rings, noon)
         self.assertEqual(what[0], "show")
         self.assertEqual(self.clock.rings_playing, (what[1], noon + zshows.SHOW_S))

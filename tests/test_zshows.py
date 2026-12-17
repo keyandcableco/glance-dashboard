@@ -33,13 +33,15 @@ class Switches:
 class Helpers(unittest.TestCase):
     def test_pick(self):
         self.assertEqual(zshows.pick(0, True, None), ("show", "rainbow"))
-        self.assertEqual(zshows.pick(1, True, None), ("show", "fire"))
-        self.assertEqual(zshows.pick(6, True, None), ("show", "rainbow"))
+        self.assertIsNone(zshows.pick(1, True, None))                   # a show every 2 minutes, words or not
+        self.assertEqual(zshows.pick(2, True, None), ("show", "fire"))
+        self.assertEqual(zshows.pick(12, True, None), ("show", "rainbow"))
         both = [zshows.pick(t, True, ("PAY", (0, 255, 255))) for t in range(4)]
         self.assertEqual(both, [("show", "rainbow"), ("words",), ("show", "fire"), ("words",)])
         self.assertEqual(zshows.pick(5, False, ("PAY", (0, 255, 255))), ("words",))
+        self.assertIsNone(zshows.pick(4, False, ("PAY", (0, 255, 255))))  # words every 2 minutes, shows or not
         self.assertIsNone(zshows.pick(5, False, None))
-        wet = [zshows.pick(t, True, None, "snow") for t in range(5)]
+        wet = [zshows.pick(t, True, None, "snow") for t in range(0, 10, 2)]
         self.assertEqual(wet, [("show", "snow"), ("show", "rainbow"), ("show", "snow"), ("show", "fire"), ("show", "snow")])
         self.assertNotIn("rain", zshows.ROUND)
 
@@ -161,9 +163,10 @@ class RingsTest(unittest.TestCase):
         self.assertEqual(self.ring_writes(), [])
         self.clock.screens = Switches(screensaver=False, words=True)
         self.rings.last_turn = None
-        self.assertEqual(self.step(NOON), ("words",))
+        odd = (TURN0 | 1) * zshows.TURN_S + 30                      # the words' turn
+        self.assertEqual(self.step(odd), ("words",))
         self.rings.shop.clear()                                     # nothing to say: nothing played
-        self.assertIsNone(self.step(NOON + zshows.TURN_S, mono=NOON + 999))
+        self.assertIsNone(self.step(odd + 2 * zshows.TURN_S, mono=odd + 999))
 
     def test_mirror_follows_its_owner(self):
         owner = types.SimpleNamespace(screens=Switches(words=False), message=self.clock.message,
@@ -177,7 +180,8 @@ class RingsTest(unittest.TestCase):
     def test_weather_comes_in(self):
         self.clock.screens = Switches(words=False)
         self.rings.values, self.rings.fetched = ["Light Snow"] * 24, NOON
-        shows = [self.step(NOON + k * zshows.TURN_S, mono=NOON + k * 999) for k in range(4)]
+        shows = [self.step(NOON + k * zshows.TURN_S, mono=NOON + k * 999) for k in range(8)]
+        self.assertEqual(sum(s is not None for s in shows), 4)       # a show every 2 minutes
         self.assertEqual(sum(s == ("show", "snow") for s in shows), 2)
 
     def test_a_message_stops_the_rings(self):
