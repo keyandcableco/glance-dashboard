@@ -74,8 +74,9 @@ class RingsTest(unittest.TestCase):
         self.fw = self.clock.client
         self.clock.screens = Switches()
         self.clock.message = ringwords.Message("ztest-none")
-        self.clock.message.said = {"top": "PAY", "bottom": "DUES", "at": NOON}
+        self.clock.message.said = {"top": "PAY", "bottom": "DUES", "at": NOON}  # the words source: not on the rings
         self.rings = zshows.Rings(self.clock)
+        self.rings.shop["orders"] = ({"counts": {"to_ship": 2}}, NOON)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -111,14 +112,20 @@ class RingsTest(unittest.TestCase):
     def test_turns(self):
         t = TURN0 * zshows.TURN_S + 30
         first = self.step(t)
-        self.assertEqual(first, zshows.pick(TURN0, True, ("PAY DUES", (0, 255, 255))))
-        self.assertIsNone(self.step(t + 60))                       # once a turn
+        self.assertEqual(first, zshows.pick(TURN0, True, ("2 TO SHIP", (0, 255, 0))))
+        self.assertIsNone(self.step(t + 25))                       # once a turn
         second = self.step(t + zshows.TURN_S)
         self.assertNotEqual(first, second)
         sent = self.ring_writes()
         self.assertEqual(len(sent), 2)
         words = next(d for d in sent if d[0] == 7)
-        self.assertEqual(words, bytes([7, zshows.PASSES, *zclock.rgb("Aqua")]) + b"PAY DUES")
+        self.assertEqual(words, bytes([7, zshows.PASSES, *zclock.rgb("Lime")]) + b"2 TO SHIP")
+
+    def test_words_every_two_minutes(self):
+        start = TURN0 * zshows.TURN_S + 30
+        got = [self.step(start + k * zshows.TURN_S, mono=start + k * 999) for k in range(6)]
+        self.assertEqual(sum(g == ("words",) for g in got), 3)     # every other minute
+        self.assertEqual(zshows.TURN_S * 2, 120)
 
     def test_waits_for_the_last_to_end(self):
         t = TURN0 * zshows.TURN_S + zshows.TURN_S - 5               # late in a turn: the next turn waits
@@ -155,7 +162,7 @@ class RingsTest(unittest.TestCase):
         self.clock.screens = Switches(screensaver=False, words=True)
         self.rings.last_turn = None
         self.assertEqual(self.step(NOON), ("words",))
-        self.clock.message.said = None                              # nothing to say: nothing played
+        self.rings.shop.clear()                                     # nothing to say: nothing played
         self.assertIsNone(self.step(NOON + zshows.TURN_S, mono=NOON + 999))
 
     def test_mirror_follows_its_owner(self):

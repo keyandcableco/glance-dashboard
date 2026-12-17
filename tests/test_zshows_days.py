@@ -97,9 +97,8 @@ class Days(unittest.TestCase):
         return zshows.Rings(self.clock, hours=zshows.opening_hours(hours) if hours else None)
 
     def step(self, rings, now, mono=None):
-        with mock.patch("time.monotonic", return_value=now if mono is None else mono), \
-                mock.patch.object(self.clock.message, "words",
-                                  lambda now, soon: ("PAY", "DUES", "Aqua")):
+        rings.shop.setdefault("orders", ({"counts": {"to_ship": 2}}, now))  # a line to say: 2 TO SHIP
+        with mock.patch("time.monotonic", return_value=now if mono is None else mono):
             return asyncio.run(rings.step(now))
 
     def played(self):
@@ -123,7 +122,7 @@ class Days(unittest.TestCase):
         shows = [p for p in got if p in zshows.SHOWS]
         words = [p for p in got if p not in zshows.SHOWS]
         self.assertEqual(set(shows), {"snow"})
-        self.assertEqual(set(words), {"PAY DUES", "MERRY CHRISTMAS"})
+        self.assertEqual(set(words), {"2 TO SHIP", "MERRY CHRISTMAS"})
 
     def test_animation_switch_off_no_holiday(self):
         self.clock.screens = Switches(animation=False)
@@ -133,7 +132,7 @@ class Days(unittest.TestCase):
         self.assertNotIn("MERRY CHRISTMAS", got)
         self.assertGreater(len({p for p in got if p in zshows.SHOWS}), 1)  # the round
 
-    def test_open_sign_at_opening_and_in_turn(self):
+    def test_open_sign_only_at_opening(self):
         rings = self.rings({"hours": "10-6"})
         before = at(2026, 12, 16, 9, 58, 0)
         self.step(rings, before)
@@ -142,9 +141,11 @@ class Days(unittest.TestCase):
         self.step(rings, opening, mono=before + 1000)  # the last play long over
         self.assertEqual(self.played()[-1], "OPEN 10-6")
         self.assertFalse(rings.open_pending)
-        got = self.run_turns(rings, opening + 4 * zshows.TURN_S, 8)
-        self.assertIn("OPEN 10-6", got[1:])
-        self.assertIn("PAY DUES", got)
+        later = before + 1100                                    # past that play and its gap
+        rings.shop["orders"] = ({"counts": {"to_ship": 2}}, later)
+        got = self.run_turns(rings, later, 8)
+        self.assertEqual(got.count("OPEN 10-6"), 1)              # not in turn all day (Greg, 2026-12-17)
+        self.assertIn("2 TO SHIP", got)
 
     def test_no_sign_when_closed_or_words_off(self):
         rings = self.rings({"hours": "10-6"})
@@ -164,7 +165,7 @@ class Days(unittest.TestCase):
         rings.values, rings.temps, rings.fetched = ["Cloudy", "Light Snow"], [30, 29], now
         got = self.run_turns(rings, (int(now // zshows.TURN_S)) * zshows.TURN_S + 30, 8)
         self.assertIn("30F CLOUDY - SNOW AT 1PM", got)
-        self.assertIn("PAY DUES", got)
+        self.assertIn("2 TO SHIP", got)
 
     def test_words_off_none_of_them(self):
         self.clock.screens = Switches(screensaver=False, words=False, animation=True, forecast=True)

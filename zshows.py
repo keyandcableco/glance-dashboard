@@ -1,18 +1,26 @@
 """Light shows and words round the rings on a clock on our own firmware (app 0.9.0+, firmware/zephyr
 shows.c): stock's Screensaver and Words screens, done the firmware's way.
 
-Every TURN_S something goes on the rings: one of the firmware's light shows for SHOW_S, or the words the
-Words screen says (ringwords: what was typed on the panel, else a pickup or hard stop due within the hour,
-else the words source's) scrolling across the top half of the rings PASSES times; with both on they take
-turns. A mirror follows the panel's Screensaver and Words switches of the clock it shows; a clock of its
-own, its own. The shows go round rainbow, fire, party, aurora, comets and ripple. Rain and snow play
+Every TURN_S something goes on the rings: one of the firmware's light shows for SHOW_S, or words scrolling
+across the top half of the rings PASSES times; with both on they take turns, so words every 2 minutes. A
+mirror follows the panel's Screensaver and Words switches of the clock it shows; a clock of its own, its own.
+
+The words (Greg, 2026-12-17: "more often", and "context dependent"): what was typed on the panel, alone while
+it lasts; else the lines that fit the moment, taking turns, each short enough to read in a second or two:
+- the next pickup, drop-off, hard stop or calendar event due within DUE_AHEAD_S: BOB 6PM;
+- past JOB_LINE_S on the newest running started marker, else on the shop app's clocked-in job: 2H HARTLEY;
+- rain or snow coming before midnight (NWS's hourly short forecast, or Open-Meteo's code): RAIN AT 3PM;
+- website orders waiting to ship (the shop app's /api/orders): 2 TO SHIP;
+- with no job running (no marker, no shop app job), the first repair booked on the bench today (/api/schedule):
+  NEXT HARTLEY.
+The words source's (the GTD Today item) stays on the matrix in the middle and is no longer on the rings. The shows go round rainbow, fire, party, aurora, comets and ripple. Rain and snow play
 only while it rains or snows where the [forecast] section says (NWS's hourly short forecast, or
 Open-Meteo's weather code, read every WEATHER_EVERY_S while the screensaver is on): then every other show.
 
 Days and words of their own (slice 1e): on a holiday (with the panel's Animation switch on, as stock's holiday
 animation) its show takes the place of the round, and its greeting joins the words; in the shop's open hours
-([clocks.<name>.open] hours = "10-6", days = ["Tue", ...]) "OPEN 10-6" joins the words, and plays at once when
-the shop opens (within OPENING_S); with the panel's Forecast switch on, a forecast line ("34F CLOUDY - SNOW AT
+([clocks.<name>.open] hours = "10-6", days = ["Tue", ...]) "OPEN 10-6" plays once when the shop opens (within
+OPENING_S; it took turns all day until 2026-12-17); with the panel's Forecast switch on, a forecast line ("34F CLOUDY - SNOW AT
 3PM", NWS only) joins them too. All of those are words: only with the Words switch on. The words that take turns
 go round one by one.
 
@@ -40,12 +48,14 @@ import aiohttp
 import deliveries
 import forecast
 import marker
+import pickups
 import ringwords
 import zclock
+import zrings
 
 log = logging.getLogger("glanced.zshows")
 
-TURN_S = 120
+TURN_S = 60            # shows and words take turns: each every 2 minutes (words every 4 until 2026-12-17)
 SHOW_S = 20
 PASSES = 2
 GAP_S = 20             # at least this long between one thing on the rings, or a busy clock, and the next
@@ -78,6 +88,17 @@ OPENING_S = 30 * 60    # the sign plays at once when the shop opens; held up lon
 FORECAST_COLOR = "CornflowerBlue"
 FORECAST_AHEAD_H = 12  # how far ahead the forecast line looks for rain or snow
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DUE_AHEAD_S = 2 * 3600  # the next timed thing shows from this long before it
+DUE_KINDS = ("pickup", "dropoff", "stop")
+NAME_COLS = 36          # a name in the lines: about 9 letters, a word or two, read as it scrolls past
+JOB_LINE_S = 3600       # time on the job shows from an hour on it
+JOB_RGB = (0xEF, 0xD2, 0x9B)  # marker.SCREEN_RGB, the started markers' pale gold
+SHIP_COLOR = "Lime"
+BENCH_COLOR = "Turquoise"
+SHOP_EVERY_S = 120      # the shop app is asked this often (while the words are on)
+SHOP_TIMEOUT_S = 10
+SHOP_STALE_S = 15 * 60  # what it last said is used this long; past it, those lines go
+SHOP_PATHS = {"clock": "/api/clock", "orders": "/api/orders", "schedule": "/api/schedule"}
 
 
 def holiday(day):
@@ -215,16 +236,116 @@ def words_bytes(text, rgb, passes=PASSES):
     return bytes([7, passes, *rgb]) + text.encode("ascii", "ignore")[:TEXT_LEN]
 
 
-def words_of(source, now):
-    """(text, rgb) the Words screen says now on `source` (a stock clock, or this one), or None."""
+def typed_words(source, now):
+    """(text, rgb) for the words typed on `source`'s panel while they last, or None."""
     message = getattr(source, "message", None)
     if message is None:
         return None
-    said = message.words(now, ringwords.soon(source, now))
-    if not said:
+    message.words(now, None)  # typed words whose minutes are up go
+    t = message.typed
+    if not t:
         return None
-    text = ring_text(said[0], said[1])
-    return (text, zclock.rgb(said[2])) if text.strip() else None
+    text = ring_ascii(ring_text(t["top"], t["bottom"]))
+    return (text, zclock.rgb(t["top_color"])) if text else None
+
+
+def short_name(text):
+    """A name cut to NAME_COLS (about 9 letters: HARTLEY, OKAFOR), less a dangling - & or : ("Sam - Juno" is SAM);
+    "" if nothing's left."""
+    words = ringwords.fill(ringwords.plain(text).split(), NAME_COLS)[0].split()
+    while words and not words[-1].strip("-&:"):
+        words.pop()
+    return " ".join(words)
+
+
+def at_time(epoch):
+    """6PM, NOON on the hour; 6:30 otherwise (within 2 hours, which half of the day is plain)."""
+    t = time.localtime(epoch)
+    return hour_name(epoch) if t.tm_min == 0 else f"{(t.tm_hour - 1) % 12 + 1}:{t.tm_min:02d}"
+
+
+def due_line(clock, now):
+    """(text, rgb) for the next pickup, drop-off or hard stop due within DUE_AHEAD_S (or up to ringwords.LATE_S
+    late, one still to come first), or calendar event starting within it: BOB 6PM; or None."""
+    near = []
+    for item in clock.unread.items:
+        due = item.get("due")
+        if (item.get("kind") in DUE_KINDS and isinstance(due, (int, float)) and not isinstance(due, bool)
+                and not item.get("done") and -ringwords.LATE_S <= due - now <= DUE_AHEAD_S):
+            name = short_name(item.get("name")) or pickups.KINDS[item["kind"]]["label"]
+            near.append((due < now, due, name, item["kind"]))
+    for event in getattr(clock, "events", None) or []:
+        try:
+            _, start, title, _ = event
+        except (TypeError, ValueError):
+            continue
+        if isinstance(start, (int, float)) and now <= start <= now + DUE_AHEAD_S:
+            near.append((False, start, short_name(title) or "EVENT", "calendar"))
+    if not near:
+        return None
+    _, due, name, kind = min(near)
+    return ring_ascii(f"{name} {at_time(due)}"), zrings.KINDS[kind][0]
+
+
+def job_name(label):
+    """The shop app's job label as a name: the customer's last name ("Dana A Hartley's Rhodes Mark I" is
+    HARTLEY), SHOP for shop time, else JOB."""
+    label = str(label or "")
+    owner, mark, _ = label.partition("'s ")
+    if mark and owner.split():
+        return short_name(owner.split()[-1]) or "JOB"
+    return "SHOP" if label.lower().startswith("shop") else "JOB"
+
+
+def job_line(clock, job, now):
+    """(text, rgb) for the time on the job once it's past JOB_LINE_S: the newest running started marker (as ring
+    1's how-long), else the shop app's job ({"label", "minutes", "at": when read}); whole hours: 2H HARTLEY."""
+    newest = marker.newest(clock.unread.items)
+    if newest:
+        seconds, name = marker.elapsed(newest, now), short_name(marker.label(newest)) or marker.LABEL
+    elif job:
+        seconds, name = job["minutes"] * 60 + max(0.0, now - job["at"]), job_name(job["label"])
+    else:
+        return None
+    if seconds < JOB_LINE_S:
+        return None
+    return f"{int(seconds // 3600)}H {name}", JOB_RGB
+
+
+def wet_line(values, fetched, now, nws=True):
+    """(text, rgb) when rain or snow is falling or coming before midnight: RAIN NOW, SNOW AT 3PM; or None. values:
+    NWS's hourly short forecasts (nws), else Open-Meteo's weather codes, from the hour fetched."""
+    ahead = forecast.from_hour(values, fetched, now) if values else []
+    hour, left = forecast.hour_start(now), 24 - time.localtime(now).tm_hour
+    for i, value in enumerate(ahead[:left]):
+        wet = (wet_nws if nws else wet_wmo)(value)
+        if wet:
+            when = "NOW" if i == 0 else f"AT {hour_name(hour + i * 3600)}"
+            return f"{wet.upper()} {when}", zclock.rgb(FORECAST_COLOR)
+    return None
+
+
+def ship_line(orders):
+    """(text, rgb) for the website orders waiting to ship (/api/orders' counts), or None: 2 TO SHIP."""
+    counts = orders.get("counts") if isinstance(orders, dict) else None
+    n = counts.get("to_ship") if isinstance(counts, dict) else None
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        return None
+    return f"{n} TO SHIP", zclock.rgb(SHIP_COLOR)
+
+
+def bench_line(schedule):
+    """(text, rgb) for the first repair booked on the bench today (/api/schedule), or None: NEXT HARTLEY."""
+    if not isinstance(schedule, dict):
+        return None
+    for day in schedule.get("days") or []:
+        if isinstance(day, dict) and day.get("day") == schedule.get("today"):
+            for repair in day.get("repairs") or []:
+                words = str(repair.get("customer") or "").split() if isinstance(repair, dict) else []
+                name = short_name(words[-1]) if words else ""
+                if name:
+                    return f"NEXT {name}", zclock.rgb(BENCH_COLOR)
+    return None
 
 
 def why_not(clock, now, cue=False):
@@ -268,6 +389,8 @@ class Rings:
         self.busy_at = 0.0                   # monotonic time the clock was last seen busy
         self.nudged = set()                  # (marker id, seconds) of the nudges already cued
         self.first_seen = {}                 # marker id -> when this run first saw it running
+        self.shop = {}                       # SHOP_PATHS key -> (the shop app's JSON, when it was read)
+        self.shop_next, self.shop_failed = 0.0, None
 
     def switches(self):
         screens = getattr(self.source, "screens", None)
@@ -281,7 +404,7 @@ class Rings:
 
     def wanted_weather(self):
         shows_on, words_on = self.switches()
-        return shows_on or (words_on and self.switch("forecast"))
+        return shows_on or words_on  # the words say when rain or snow is coming
 
     def open_sign(self, now, words_on=True):
         """(text, rgb) while the shop is open, else None; notes the shop opening (open_pending), when the words
@@ -294,21 +417,74 @@ class Rings:
         self.was_open = open_now
         return (self.hours[3], zclock.rgb(OPEN_COLOR)) if open_now else None
 
+    def shop_said(self, key, now):
+        """What the shop app last said at SHOP_PATHS[key], if read within SHOP_STALE_S; else None."""
+        data, at = self.shop.get(key, (None, 0.0))
+        return data if now - at < SHOP_STALE_S else None
+
+    def shop_job(self, now):
+        """The shop app's clocked-in job as {"label", "minutes", "at"}, or None."""
+        data = self.shop_said("clock", now)
+        job = data.get("job") if isinstance(data, dict) and data.get("clocked_in") else None
+        minutes = job.get("minutes") if isinstance(job, dict) else None
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+            return None
+        return {"label": job.get("label"), "minutes": minutes, "at": self.shop["clock"][1]}
+
     def words_in_turn(self, now, words_on):
-        """The words that take turns now, all with the Words switch on: the Words screen's, the open sign, a
-        holiday's greeting (with the Animation switch on too), the forecast (with the Forecast switch on too)."""
-        sign = self.open_sign(now, words_on)
+        """The words that take turns now, all with the Words switch on: typed words alone while they last; else
+        the lines that fit the moment (the next timed thing, time on the job, rain or snow, orders to ship, the next
+        repair on the bench with no job running), a holiday's greeting (with the Animation switch on too) and the
+        forecast (with the Forecast switch on too). The open sign plays only at opening (step)."""
+        self.open_sign(now, words_on)
         if not words_on:
             return []
-        said = [words_of(self.source, now), sign]
+        typed = typed_words(self.source, now)
+        if typed:
+            return [typed]
+        job = self.shop_job(now)
+        said = [due_line(self.clock, now), job_line(self.clock, job, now)]
+        full_forecast = self.switch("forecast") and self.nws and self.values
+        if not full_forecast:  # the full line says when rain or snow comes already
+            said.append(wet_line(self.values, self.fetched, now, self.nws))
+        said.append(ship_line(self.shop_said("orders", now)))
+        if not job and not marker.newest(self.clock.unread.items):
+            said.append(bench_line(self.shop_said("schedule", now)))
         day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
         if day:
             said.append((ring_ascii(ring_text(day[1], "")), zclock.rgb(day[2])))
-        if self.switch("forecast") and self.nws and self.values:
+        if full_forecast:
             ahead = forecast.from_hour(self.values, self.fetched, now)
             line = forecast_line(ahead, forecast.from_hour(self.temps, self.fetched, now), now)
             said.append((line, zclock.rgb(FORECAST_COLOR)) if line else None)
         return [s for s in said if s]
+
+    async def fetch_shop(self, http, now):
+        """Read the shop app's clock, orders and schedule every SHOP_EVERY_S, if the clock has one ([shop_app] url).
+        One it can't reach isn't asked the rest this time round, so a step waits at most SHOP_TIMEOUT_S on it."""
+        url = getattr(self.clock, "shop_url", None) or getattr(self.source, "shop_url", None)
+        if not url or now < self.shop_next:
+            return
+        self.shop_next = now + SHOP_EVERY_S
+        failed = None
+        for key, path in SHOP_PATHS.items():
+            try:
+                async with http.get(url.rstrip("/") + path, timeout=aiohttp.ClientTimeout(total=SHOP_TIMEOUT_S)) as r:
+                    data = await r.json(content_type=None) if r.status == 200 else None
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                failed = f"unreachable: {str(e) or type(e).__name__}"
+                break
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                self.shop[key] = (data, now)
+            else:
+                failed = failed or f"{path} gave nothing to read"
+        if failed and failed != self.shop_failed:
+            log.warning("%s: the shop app for the ring words: %s", self.clock.name, failed)
+        elif self.shop_failed and not failed:
+            log.info("%s: the shop app answers the ring words again", self.clock.name)
+        self.shop_failed = failed
 
     def wet(self, now):
         ahead = forecast.from_hour(self.values, self.fetched, now) if self.values else []
@@ -396,9 +572,8 @@ class Rings:
             return None
         if mono < max(self.clock.rings_until, self.busy_at) + GAP_S:
             return None
-        sign = (self.hours[3], zclock.rgb(OPEN_COLOR)) if self.hours else None
-        if self.open_pending and sign in said:  # the shop just opened: its sign now, whatever turn it is
-            what, words = ("words",), sign
+        if self.open_pending:  # the shop just opened: its sign now, whatever turn it is
+            what, words = ("words",), (self.hours[3], zclock.rgb(OPEN_COLOR))
             self.open_pending = False
         else:
             day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
@@ -436,6 +611,8 @@ async def watch(clock, weather=None, open_cfg=None):
             now = time.time()
             if rings.wanted_weather():
                 await rings.fetch_weather(http, now)
+            if rings.switches()[1]:
+                await rings.fetch_shop(http, now)
             try:
                 await rings.step(now)
                 failed = None
