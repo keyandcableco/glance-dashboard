@@ -49,6 +49,7 @@ address = "AA:BB:CC:DD:EE:FF"   # bluetoothctl devices, after pairing (see READM
 [clocks.office.mail]
 inbox = "~/.thunderbird/xxxxxxxx.default-release/ImapMail/imap.example.com/INBOX"
 sender = "no-reply@example.com"
+# deliveries = true  # UPS's emails in this inbox put packages coming on a clock on our firmware (deliveries.py)
 rules = [
   # match = a regex on the subject; its first group, if any, is shown after the label
   # bell = true: a sale (a clock on our firmware plays the party show, and its message shows the box)

@@ -8,6 +8,7 @@
 - ring 2, the weather for the next 12 hours, painted here against the hour hand (4 LEDs an hour from LED
   4 x (hour % 12)): each hour by its temperature, blue cold through green and amber to red hot; a rain hour
   dotted (every other light off), since white-blue shows as plain blue on this clock's LEDs, the same as cold.
+  A package coming today with a window (deliveries.py, UPS's emails) is on it too, its window as the entry's length.
 - inner ring, who needs Greg: Claude's sessions as lights, by the keypad ring's rules (inkkeys sessionring.py):
   red a turn that died, orange waiting on him (dim once he's looked), blue working, green done.
 A clock without 0.14's services (0.9.1) gets none of this: zclock looks for the rings service on every link, and
@@ -32,6 +33,7 @@ from pathlib import Path
 import aiohttp
 
 import claudeask
+import deliveries
 import forecast
 import marker
 import shopapp
@@ -52,6 +54,7 @@ KINDS = {  # kind: (colour, label, minutes before its label shows: 0 none); the 
     "timer": ((64, 224, 208), "TIMER", 0),       # turquoise, as the firmware's own countdown end
     "calendar": ((0, 255, 255), None, 10),       # aqua; the label is the event's first word
     "checkin": ((135, 206, 235), None, 0),       # sky blue; the label is the check-in's name (MEDS)
+    "delivery": ((255, 100, 0), "UPS", 0),       # amber-orange; a window, not an appointment: no warning
 }
 # Firmware 0.18's 8x8 matrix icons (icons.h): the byte, then a space, ahead of a message's or an agenda entry's words
 CAR, PILL, ENVELOPE, SPARK, PLUG, BATTERY, BOX, CALENDAR = range(1, 9)
@@ -123,6 +126,11 @@ def agenda_entries(clock, now):
             continue  # on the firmware's own countdown already
         if now - SHOWN_AFTER_S <= due <= now + AHEAD_S:
             out.append((f"item:{item['id']}", due, 0, kind, KINDS[kind][1]))
+    for item in clock.unread.items:
+        window = deliveries.agenda_window(item)
+        if window and window[1] > now and window[0] <= now + AHEAD_S:
+            out.append((f"delivery:{item.get('tracking')}", window[0], round((window[1] - window[0]) / 60), "delivery",
+                        KINDS["delivery"][1]))
     for uid, start, title, end in getattr(clock, "events", []) or []:
         if end > now and start <= now + AHEAD_S:
             out.append((f"cal:{uid}|{int(start)}", start, max(0, round((end - start) / 60)), "calendar",

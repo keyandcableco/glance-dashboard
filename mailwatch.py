@@ -2,6 +2,7 @@
 
 Configured per clock in config.toml [clocks.<name>.mail]: inbox path, sender, and subject rules. A rule with
 bell = true is a sale: on a clock on our firmware it also plays the party show, and its message carries the box.
+With deliveries = true, the carrier's emails in the same inbox put packages coming on the clock (deliveries.py).
 Thunderbird appends new mail to the mbox file; we read only the bytes added since last look.
 """
 import asyncio
@@ -12,6 +13,7 @@ import logging
 import os
 import re
 
+import deliveries
 import desktop
 
 POLL_SECONDS = 20
@@ -50,8 +52,11 @@ async def watch(clock, cfg):
     inbox = cfg["inbox"]
     offset = os.path.getsize(inbox) if os.path.exists(inbox) else 0
     log.info("%s: watching %s from byte %d", clock.name, inbox, offset)
+    packages = bool(cfg.get("deliveries")) and getattr(clock, "kind", None) == "zephyr"
     while True:
         await asyncio.sleep(POLL_SECONDS)
+        if packages and deliveries.expire(clock):
+            clock.changed.set()
         try:
             size = os.path.getsize(inbox)
         except OSError:
@@ -69,6 +74,11 @@ async def watch(clock, cfg):
             continue
         offset = size
         for msg in split_mbox(chunk):
+            info = deliveries.read(msg) if packages else None
+            if info:
+                if deliveries.note(clock, info):
+                    clock.changed.set()
+                continue
             alert = alert_for(msg, cfg)
             if not alert:
                 continue
