@@ -58,8 +58,10 @@ KINDS = {  # kind: (colour, label, minutes before its label shows: 0 none); the 
 }
 # Firmware 0.18's 8x8 matrix icons (icons.h): the byte, then a space, ahead of a message's or an agenda entry's words
 CAR, PILL, ENVELOPE, SPARK, PLUG, BATTERY, BOX, CALENDAR = range(1, 9)
+TRUCK = 9                  # 0.19's (10 is skipped: it ends a line)
 ICONS_FROM = (0, 18, 0)
-AGENDA_ICONS = {"pickup": CAR, "dropoff": BOX, "calendar": CALENDAR, "checkin": PILL}
+ICON_SINCE = {TRUCK: (0, 19, 0)}  # icons newer than 0.18's eight: the version that draws each
+AGENDA_ICONS = {"pickup": CAR, "dropoff": BOX, "calendar": CALENDAR, "checkin": PILL, "delivery": TRUCK}
 
 LIGHTS_RESEND_S = 5 * 60   # sessions.c puts the lights out 15 minutes after the last write
 MAX_LIGHTS, NAME_LEN = 12, 8
@@ -108,6 +110,13 @@ def first_word(title):
     return next((w for w in (label(w) for w in str(title or "").split()) if w), "")
 
 
+def drawn(clock, icon):
+    """The icon if the linked clock's firmware draws it (clock.version, read on every link), else None."""
+    if not icon or not getattr(clock, "icons", False):  # icons: 0.18's eight
+        return None
+    return icon if icon not in ICON_SINCE or tuple(getattr(clock, "version", ())) >= ICON_SINCE[icon] else None
+
+
 def with_icon(icon, text):
     """The words with a 0.18 icon ahead of them: its byte and a space; with none, the words alone."""
     return f"{chr(icon)} {text}" if icon else text
@@ -153,7 +162,8 @@ def agenda_entries(clock, now):
     out = sorted(coming + on_now[:MAX_ENTRIES - len(coming)], key=lambda e: (e[1], e[0]))  # what's on now takes
     # only the room left, so it never pushes out what's coming
     if getattr(clock, "icons", False):
-        out = [(key, start, minutes, kind, with_icon(AGENDA_ICONS.get(kind), text)) for key, start, minutes, kind, text in out]
+        out = [(key, start, minutes, kind, with_icon(drawn(clock, AGENDA_ICONS.get(kind)), text))
+               for key, start, minutes, kind, text in out]
     return out
 
 

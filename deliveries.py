@@ -7,8 +7,8 @@ delivered. Once its day is known a package is an unread item of kind "delivery":
 (zclock's WAIT_KINDS) as "UPS 11:45-2:45" (or "UPS PACKAGE" with no window), and with a window, on the agenda ring
 that day too (zrings). Delivered, it says "UPS DELIVERED" in green until a press clears it; the day over, an undelivered
 one goes (a new email brings it back). No sounds, and its message doesn't hold back the light shows (zshows): a package
-isn't urgent. A "delivered" email for a package never given a day shows nothing (it may be one the shop sent). The
-truck icon waits for firmware 0.19.
+isn't urgent. A "delivered" email for a package never given a day shows nothing (it may be one the shop sent). On
+firmware 0.19 its message and agenda entry carry the truck.
 """
 import datetime
 import email.header

@@ -37,6 +37,9 @@ of stock's protocol:
 - An alert with bell (an email rule with bell = true: a sale) cues the party show on the rings (zshows plays it
   even over the message; one at a time, however many sales come together) and its message carries the drop-off box
   on 0.18. Only on a clock of its own: a mirror of a stock clock gets the message, not the bell.
+- On 0.19 or later: the moon in quiet hours (the night flag {9, 1} as they start, {9, 0} as they end, and again on
+  every link; the firmware works out the phase), the truck on a package, and a sale's own sound (0xFD, made in the
+  firmware) in place of its rule's.
 - On 0.18 or later (the running image's version is read over MCUmgr on every link) a message starts with its item's
   8x8 icon: a car on a pickup, a box on a drop-off, a pill on a check-in, an envelope on a text or an email, a calendar
   on an event, Claude's spark on a question; the agenda's entries get theirs in zrings.py.
@@ -103,9 +106,12 @@ SMP_CHR = "da2e7828-fbce-4e01-ae9e-261174997c48"
 SMP_SEQ = 0x47
 SMP_STATE_READ = bytes([0, 0, 0, 1, 0, 1, SMP_SEQ, 0, 0xA0])  # read, length 1, group 1 (image), command 0, an empty map
 SMP_WAIT_S = 5
-ICON_KINDS = {"pickup": zrings.CAR, "dropoff": zrings.BOX, "checkin": zrings.PILL, "claude": zrings.SPARK}
+ICON_KINDS = {"pickup": zrings.CAR, "dropoff": zrings.BOX, "checkin": zrings.PILL, "claude": zrings.SPARK,
+              "delivery": zrings.TRUCK}
 ICON_SOURCES = {"mail": zrings.ENVELOPE, "text": zrings.ENVELOPE, "calendar": zrings.CALENDAR}
-PANEL_ICONS = dict(zip(range(1, 9), "🚗💊✉✨🔌🔋📦📅"))  # the panel's stand-ins for the clock's icons
+PANEL_ICONS = dict(zip(range(1, 10), "🚗💊✉✨🔌🔋📦📅🚚"))  # the panel's stand-ins for the clock's icons
+NIGHT_FROM = SALE_SOUND_FROM = (0, 19, 0)
+SALE_SOUND = 0xFD     # 0.19's clack and bell
 CUE_KEEP_S = 15 * 60  # a cue (zshows) that can't play within this (quiet hours, the battery) is dropped
 SALE_SHOW = "party"
 
@@ -467,6 +473,8 @@ class ZClock:
         self.checkins = None             # checkins.Checkins, for the check-ins coming up on the agenda
         self.firmware = None             # the linked clock's version ("0.18.0"), read on every link; None if unread
         self.icons = False               # it's 0.18 or later: messages and agenda entries start with an icon
+        self.version = ()                # self.firmware as a tuple, (0, 19, 0); () if unread
+        self.night_sent = None           # the night flag last sent on this link (0.19), or None
         self.cues = []                   # what the rings play next, ahead of their turns (zshows.Rings.play_cue)
 
     # --- the link -----------------------------------------------------------------------------------
@@ -534,7 +542,7 @@ class ZClock:
 
     async def learn_firmware(self, client):
         """The linked clock's version, and whether it draws icons; unread (an answer that didn't come), no icons."""
-        self.firmware, self.icons = None, False
+        self.firmware, self.icons, self.version, self.night_sent = None, False, (), None
         try:
             async with self.lock:
                 self.firmware = await firmware_version(client)
@@ -542,11 +550,12 @@ class ZClock:
                 log.warning("%s: firmware version not read: no image marked active", self.name)
         except Exception as e:  # not worth the link: it only means no icons
             log.warning("%s: firmware version not read: %s", self.name, str(e) or type(e).__name__)
-        self.icons = version_tuple(self.firmware) >= zrings.ICONS_FROM
+        self.version = version_tuple(self.firmware)
+        self.icons = self.version >= zrings.ICONS_FROM
 
     def icon(self, item):
         """The icon for an item's message on this clock: only from 0.18 (on 0.17 the bytes show as '?')."""
-        return icon_of(item) if self.icons else None
+        return zrings.drawn(self, icon_of(item))
 
     async def resync(self):  # glanced.Clock's; here the time is set every hour (sync_loop)
         await asyncio.Event().wait()
@@ -646,6 +655,12 @@ class ZClock:
                 self.time_set = time.time() - TIME_EVERY_S + 60  # again in a minute; the messages don't wait
                 log.warning("%s: time set failed: %s", self.name, str(e) or type(e).__name__)
             try:
+                await self.send_night()
+            except ConnectionError:
+                continue
+            except Exception as e:  # tried again next look
+                log.warning("%s: night flag not sent: %s", self.name, str(e) or type(e).__name__)
+            try:
                 await self.sync()
                 if self.owner:  # a mirror: the owner's sources move only the owner's ring
                     await self._ring()
@@ -699,6 +714,16 @@ class ZClock:
             self.hidden.pop(item_id, None)
         if entry:
             await self.answered(entry, now, order, asked)
+
+    async def send_night(self, now=None):
+        """On 0.19: the night flag in step with the quiet hours (the moon stands in for the time on the text bar)."""
+        if self.version < NIGHT_FROM:
+            return
+        night = self.in_quiet_hours(now)
+        if night != self.night_sent:
+            await self._write(MSG_CHR, bytes([9, int(night)]))
+            self.night_sent = night
+            log.info("%s: night %s", self.name, "on: the moon" if night else "off")
 
     async def _remove(self, mid):
         await self._write(MSG_CHR, bytes([2, mid]))
@@ -881,9 +906,12 @@ class ZClock:
         self.check_fields(fields)
         if fields.get("bell") and not any(c["why"] == "sale" for c in self.cues):
             self.cue("sale", [("show", SALE_SHOW)])
+        sound = self.sound_of(fields)
+        if fields.get("bell") and sound != NO_SOUND and self.version >= SALE_SOUND_FROM:
+            sound = SALE_SOUND
         if keep:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
-            await self.to_front(item, self.sound_of(fields))
+            await self.to_front(item, sound)
         else:
             await self.passing_alert(fields)
         self.last_alert = time.time()
