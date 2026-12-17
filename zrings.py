@@ -12,6 +12,9 @@
   red a turn that died, orange waiting on him (dim once he's looked), blue working, green done.
 A clock without 0.14's services (0.9.1) gets none of this: zclock looks for the rings service on every link, and
 until then it keeps its 0.9.1 ways (Claude's name tags as messages, the host's ON BATTERY alert).
+From firmware 0.18 (zclock reads the version on every link) an agenda entry's text starts with its kind's 8x8 icon
+(a car on a pickup, a box on a drop-off, a calendar on an event, a pill on a check-in), which the matrix shows
+before the "12M"; the ring labels leave it out.
 """
 import asyncio
 import contextlib
@@ -50,6 +53,10 @@ KINDS = {  # kind: (colour, label, minutes before its label shows: 0 none); the 
     "calendar": ((0, 255, 255), None, 10),       # aqua; the label is the event's first word
     "checkin": ((135, 206, 235), None, 0),       # sky blue; the label is the check-in's name (MEDS)
 }
+# Firmware 0.18's 8x8 matrix icons (icons.h): the byte, then a space, ahead of a message's or an agenda entry's words
+CAR, PILL, ENVELOPE, SPARK, PLUG, BATTERY, BOX, CALENDAR = range(1, 9)
+ICONS_FROM = (0, 18, 0)
+AGENDA_ICONS = {"pickup": CAR, "dropoff": BOX, "calendar": CALENDAR, "checkin": PILL}
 
 LIGHTS_RESEND_S = 5 * 60   # sessions.c puts the lights out 15 minutes after the last write
 MAX_LIGHTS, NAME_LEN = 12, 8
@@ -98,6 +105,11 @@ def first_word(title):
     return next((w for w in (label(w) for w in str(title or "").split()) if w), "")
 
 
+def with_icon(icon, text):
+    """The words with a 0.18 icon ahead of them: its byte and a space; with none, the words alone."""
+    return f"{chr(icon)} {text}" if icon else text
+
+
 # --- the agenda (outer ring) --------------------------------------------------------------------------------------
 def agenda_entries(clock, now):
     """[(key, start, minutes, kind, text)], soonest first, at most MAX_ENTRIES: what the next AHEAD_S holds."""
@@ -130,8 +142,11 @@ def agenda_entries(clock, now):
                         out.append((f"checkin:{key}", at.timestamp(), 0, "checkin", label(entry["name"]) or "MEDS"))
     coming = sorted((e for e in out if e[1] >= now), key=lambda e: (e[1], e[0]))[:MAX_ENTRIES]
     on_now = sorted((e for e in out if e[1] < now), key=lambda e: (-e[1], e[0]))  # the latest begun first
-    return sorted(coming + on_now[:MAX_ENTRIES - len(coming)], key=lambda e: (e[1], e[0]))  # what's on now
-    # takes only the room left, so it never pushes out what's coming
+    out = sorted(coming + on_now[:MAX_ENTRIES - len(coming)], key=lambda e: (e[1], e[0]))  # what's on now takes
+    # only the room left, so it never pushes out what's coming
+    if getattr(clock, "icons", False):
+        out = [(key, start, minutes, kind, with_icon(AGENDA_ICONS.get(kind), text)) for key, start, minutes, kind, text in out]
+    return out
 
 
 def agenda_bytes(aid, start, minutes, kind, text):

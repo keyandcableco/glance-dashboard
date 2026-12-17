@@ -34,6 +34,9 @@ of stock's protocol:
 - On app 0.14 or later (its rings service is there, looked for on every link) the four rings each have a steady
   job fed from here (zrings.py): the agenda, how long, the weather and Claude's sessions. Then Claude's name
   tags stay off the messages (the sessions' lights show them) and so does ON BATTERY (the clock shows its own).
+- On 0.18 or later (the running image's version is read over MCUmgr on every link) a message starts with its item's
+  8x8 icon: a car on a pickup, a box on a drop-off, a pill on a check-in, an envelope on a text or an email, a calendar
+  on an event, Claude's spark on a question; the agenda's entries get theirs in zrings.py.
 The firmware takes one link at a time, so glanced lets go of the clock while a script holds it:
 glance_update.py and glance_show.py (firmware/zephyr/zhold.py) leave a hold file named for the clock and
 their pid in $XDG_RUNTIME_DIR, kept fresh while they run; glanced takes the clock back once none is fresh
@@ -92,6 +95,14 @@ SENSE_EVERY_S = 5    # how often the power lines are read; a change counts once 
 SENSE_FAILED_S = 60  # after a failed read (an older firmware with no sensors, a link going)
 POWER_TEXT = "ON BATTERY - PLUG ME IN"
 POWER_SOURCE = "power"
+# MCUmgr's SMP over Bluetooth (the firmware's OTA): image state, read for the running version
+SMP_CHR = "da2e7828-fbce-4e01-ae9e-261174997c48"
+SMP_SEQ = 0x47
+SMP_STATE_READ = bytes([0, 0, 0, 1, 0, 1, SMP_SEQ, 0, 0xA0])  # read, length 1, group 1 (image), command 0, an empty map
+SMP_WAIT_S = 5
+ICON_KINDS = {"pickup": zrings.CAR, "dropoff": zrings.BOX, "checkin": zrings.PILL, "claude": zrings.SPARK}
+ICON_SOURCES = {"mail": zrings.ENVELOPE, "text": zrings.ENVELOPE, "calendar": zrings.CALENDAR}
+PANEL_ICONS = dict(zip(range(1, 9), "🚗💊✉✨🔌🔋📦📅"))  # the panel's stand-ins for the clock's icons
 
 # stock's colour names (glance.proto) as RGB, at full strength: the LEDs show hue, the clock sets brightness
 COLORS = {
@@ -209,8 +220,125 @@ def looks(data):
     return data[2:5] + data[6:]
 
 
-def message_bytes(mid, color, sound, text):
-    return bytes([1, mid, *color, sound]) + plain_text(text).encode()
+def message_bytes(mid, color, sound, text, icon=None):
+    """A message as messages.c takes it: id, colour, sound, then up to 120 characters (a 0.18 icon first)."""
+    return bytes([1, mid, *color, sound]) + zrings.with_icon(icon, plain_text(text))[:120].encode()
+
+
+def icon_of(item):
+    """The 0.18 icon for an item's message (zrings' bytes), or None."""
+    return ICON_KINDS.get(item.get("kind")) or ICON_SOURCES.get(item.get("source"))
+
+
+class _Break:
+    pass
+
+
+def cbor(data):
+    """A small CBOR decoder for MCUmgr's answers: integers, strings, arrays, maps, true, false and null, of definite or
+    indefinite length (zcbor writes the latter), tags passed over. ValueError on anything else or a short answer."""
+    data = bytes(data)
+
+    def take(i, n):
+        if i + n > len(data):
+            raise ValueError("short CBOR")
+        return data[i:i + n], i + n
+
+    def until_break(i):
+        out = []
+        while True:
+            value, i = item(i)
+            if isinstance(value, _Break):
+                return out, i
+            out.append(value)
+
+    def item(i):
+        (head,), i = take(i, 1)
+        major, info = head >> 5, head & 31
+        if major == 7:
+            if info == 31:
+                return _Break(), i
+            if info in (20, 21, 22, 23):
+                return {20: False, 21: True}.get(info), i
+            raise ValueError(f"CBOR simple value {info}")
+        if info == 31:
+            if major not in (2, 3, 4, 5):
+                raise ValueError("CBOR indefinite length on a number")
+            parts, i = until_break(i)
+            if major in (2, 3):
+                return (b"" if major == 2 else "").join(parts), i
+            if major == 4:
+                return parts, i
+            if len(parts) % 2:
+                raise ValueError("CBOR map with a key and no value")
+            return dict(zip(parts[::2], parts[1::2])), i
+        if info < 24:
+            n = info
+        elif info <= 27:
+            raw, i = take(i, 1 << (info - 24))
+            n = int.from_bytes(raw, "big")
+        else:
+            raise ValueError(f"CBOR length {info}")
+        if major == 0:
+            return n, i
+        if major == 1:
+            return -1 - n, i
+        if major in (2, 3):
+            raw, i = take(i, n)
+            return (raw.decode() if major == 3 else raw), i
+        if major == 6:
+            return item(i)
+        out = []
+        for _ in range(n if major == 4 else 2 * n):
+            value, i = item(i)
+            if isinstance(value, _Break):
+                raise ValueError("CBOR break inside a counted array or map")
+            out.append(value)
+        return (out if major == 4 else dict(zip(out[::2], out[1::2]))), i
+
+    value, _ = item(0)
+    if isinstance(value, _Break):
+        raise ValueError("CBOR break with nothing open")
+    return value
+
+
+def image_version(answer):
+    """The running image's version ("0.18.0") from MCUmgr's answer to SMP_STATE_READ; None if no image is marked
+    active. ValueError on an answer that isn't one."""
+    if len(answer) < 8 or answer[0] & 7 != 1 or answer[4:6] != b"\x00\x01" or answer[6] != SMP_SEQ or answer[7] != 0:
+        raise ValueError(f"not an image state answer: {bytes(answer[:8]).hex()}")
+    body = cbor(answer[8:8 + int.from_bytes(answer[2:4], "big")])
+    images = body.get("images") if isinstance(body, dict) else None
+    if not isinstance(images, list):
+        raise ValueError(f"no images in the answer (rc {body.get('rc') if isinstance(body, dict) else body!r})")
+    return next((i["version"] for i in images if isinstance(i, dict) and i.get("active") is True
+                 and isinstance(i.get("version"), str)), None)
+
+
+def version_tuple(version):
+    """"0.18.0" as (0, 18, 0); () for None or one that doesn't read."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return tuple(map(int, m.groups())) if m else ()
+
+
+async def firmware_version(client, wait=SMP_WAIT_S):
+    """The linked clock's running version, asked over MCUmgr (SMP image state): the answer comes as notifications,
+    collected until the length in its header is in."""
+    got, done = bytearray(), asyncio.Event()
+
+    def heard(_char, data):
+        got.extend(data)
+        if len(got) >= 8 and len(got) >= 8 + int.from_bytes(got[2:4], "big"):
+            done.set()
+
+    await client.start_notify(SMP_CHR, heard)
+    try:
+        await client.write_gatt_char(SMP_CHR, SMP_STATE_READ, response=False)
+        await asyncio.wait_for(done.wait(), wait)
+    finally:
+        with contextlib.suppress(Exception):
+            await client.stop_notify(SMP_CHR)
+    return image_version(bytes(got))
 
 
 def hold_dir():
@@ -323,6 +451,8 @@ class ZClock:
         self.shop_url = None             # the shop app, for how long (its clock-in)
         self.forecast_cfg = None         # [clocks.<name>.forecast], for the weather on ring 2
         self.checkins = None             # checkins.Checkins, for the check-ins coming up on the agenda
+        self.firmware = None             # the linked clock's version ("0.18.0"), read on every link; None if unread
+        self.icons = False               # it's 0.18 or later: messages and agenda entries start with an icon
 
     # --- the link -----------------------------------------------------------------------------------
     @property
@@ -350,8 +480,9 @@ class ZClock:
                 if held(self.addr):  # a script came while this was connecting: let go at once
                     continue
                 self.own_rings = zrings.has_rings(client)
-                log.info("%s: connected to %s (our firmware%s)", self.name, self.addr,
-                         ", with its own rings" if self.own_rings else "")
+                await self.learn_firmware(client)
+                log.info("%s: connected to %s (our firmware%s%s)", self.name, self.addr,
+                         f" {self.firmware}" if self.firmware else "", ", with its own rings" if self.own_rings else "")
                 await self.set_time()
                 try:
                     await self.send_volume()
@@ -385,6 +516,20 @@ class ZClock:
                 await asyncio.sleep(HOLD_CHECK_S)
             if not linked:
                 delay = min(delay * 2, RETRY_MAX_S)
+
+    async def learn_firmware(self, client):
+        """The linked clock's version, and whether it draws icons; unread (an answer that didn't come), no icons."""
+        self.firmware, self.icons = None, False
+        try:
+            async with self.lock:
+                self.firmware = await firmware_version(client)
+        except Exception as e:  # not worth the link: it only means no icons
+            log.warning("%s: firmware version not read: %s", self.name, str(e) or type(e).__name__)
+        self.icons = version_tuple(self.firmware) >= zrings.ICONS_FROM
+
+    def icon(self, item):
+        """The icon for an item's message on this clock: only from 0.18 (on 0.17 the bytes show as '?')."""
+        return icon_of(item) if self.icons else None
 
     async def resync(self):  # glanced.Clock's; here the time is set every hour (sync_loop)
         await asyncio.Event().wait()
@@ -510,7 +655,7 @@ class ZClock:
         items = [i for i in wanted(self.listed(now), now)
                  if not self.is_hidden(i) and not (entry and i["id"] == entry[0])]
         want = {self.item_id(i): (i, message_bytes(self.item_id(i), rgb(i.get("color", "Lime")), NO_SOUND,
-                                                    unread.shown(i))) for i in items}
+                                                    unread.shown(i), self.icon(i))) for i in items}
         mono = time.monotonic()
         asks = {mid: item.get("ask") for mid, (item, _data) in want.items() if item.get("kind") == "claude"}
         for mid in sorted(on_clock):
@@ -594,7 +739,7 @@ class ZClock:
         mid, shown_text = entry[1][1], entry[1][6:]
         texts = {m: s[1][6:].decode(errors="replace") for m, s in self.shown.items()}
         texts[mid] = shown_text.decode(errors="replace")
-        if shown_text != message_bytes(mid, (0, 0, 0), NO_SOUND, unread.shown(item))[6:] or \
+        if shown_text != message_bytes(mid, (0, 0, 0), NO_SOUND, unread.shown(item), self.icon(item))[6:] or \
                 asked != item.get("ask"):
             ok, why = False, "the question changed since its tag went on"
         elif self.answering and not self.answering.done():
@@ -641,7 +786,7 @@ class ZClock:
         await self.stop_rings()
         self.hidden.pop(item["id"], None)
         mid = self.item_id(item)
-        data = message_bytes(mid, rgb(item.get("color", "Lime")), sound, unread.shown(item))
+        data = message_bytes(mid, rgb(item.get("color", "Lime")), sound, unread.shown(item), self.icon(item))
         await self._write(MSG_CHR, data)
         self.shown[mid] = (item["id"], bytes([1, mid, *data[2:5], NO_SOUND]) + data[6:])
 
@@ -788,14 +933,15 @@ class ZClock:
             entry = self.shown.get(mid)
             if entry and len(entry[1]) >= 6:
                 data = entry[1]
-                messages.append({"text": data[6:].decode("ascii", "replace"), "rgb": list(data[2:5])})
+                messages.append({"text": data[6:].decode("ascii", "replace").translate(PANEL_ICONS), "rgb": list(data[2:5])})
         playing = self.rings_playing if self.rings_playing and self.rings_playing[1] > now else None
         rang = self.ring and self.ring[0] > now - RANG_KEPT_S  # an ended timer rings on the clock up to 10 minutes
         return {"messages": messages, "quiet_hours": list(self.quiet_hours),
                 "ring": {"due": self.ring[0], "id": self.ring[1]} if rang else None,
                 "rings": {"playing": playing[0], "until": playing[1]} if playing and self.connected else None,
                 "rings_paused": self.rings_paused if self.connected else "not linked",
-                "feeds": self.feed.json() if self.feed and self.own_rings and self.connected else None}
+                "feeds": self.feed.json() if self.feed and self.own_rings and self.connected else None,
+                "firmware": self.firmware if self.connected else None}
 
     # --- what the panel asks for that stock has and this clock hasn't -------------------------------
     async def read_settings(self):
