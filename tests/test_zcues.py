@@ -58,8 +58,18 @@ class Cues(unittest.TestCase):
         self.clock.ring = None
         self.assertEqual(zshows.why_not(self.clock, NOON + 11.5 * 3600, cue=True), "quiet hours")
 
+    def test_a_failed_write_is_tried_again(self):
+        self.marker(NOON - 3600 - 10)
+        self.step(NOON - 15)                                       # seen before it's due
+        with mock.patch.object(self.clock, "_write", mock.AsyncMock(side_effect=OSError("refused"))), \
+                self.assertRaises(OSError):
+            self.step(NOON)
+        self.assertEqual(self.step(NOON + 5), ("cue", "aurora"))
+        self.assertEqual(self.step(NOON + zshows.SHOW_S + 6), ("cue", "STRETCH"))
+
     def test_nudge_at_one_hour_then_two(self):
         self.marker(NOON - 3600 - 10)
+        self.assertIsNone(self.step(NOON - 15))                    # seen running before it's due
         self.clock.shown[6] = ("mail1", b"")                       # an email left unread doesn't hold it back
         self.assertEqual(self.step(NOON), ("cue", "aurora"))
         self.assertIsNone(self.step(NOON + 5))                    # the show still plays
@@ -74,16 +84,20 @@ class Cues(unittest.TestCase):
         self.assertEqual(self.clock.cues, [])
 
     def test_late_or_quiet_nudges_go(self):
-        self.marker(NOON - 3600 - zshows.NUDGE_LATE_S - 60)        # glanced was down when it came due
-        self.assertIsNone(self.step(NOON))
+        self.marker(NOON - 3600 - 300)                             # glanced (re)started after it came due, or
+        self.assertIsNone(self.step(NOON))                         # a marker started "65 minutes ago"
         self.assertEqual((self.ring_writes(), self.clock.cues), ([], []))
+        self.assertEqual(self.step(NOON + 3600 - 300 + 1), ("cue", "aurora"))  # its 2 h nudge, seen coming, plays
+        self.assertEqual(self.clock.cues[0]["why"], "water at 2 h")
+        self.clock.cues.clear()
         quiet = NOON + 11.5 * 3600                                  # 23:30
         self.clock.unread.items = []
         self.marker(quiet - 3600, "m2")
+        self.assertIsNone(self.step(quiet - 10))
         self.assertIsNone(self.step(quiet))
         self.assertEqual(len(self.clock.cues), 1)                  # waits...
         self.assertIsNone(self.step(quiet + zclock.CUE_KEEP_S + 1))
-        self.assertEqual((self.ring_writes(), self.clock.cues), ([], []))  # ...then goes
+        self.assertEqual((len(self.ring_writes()), self.clock.cues), (1, []))  # ...then goes (1: the aurora above)
 
     def test_sale_bell(self):
         self.clock.icons = True
@@ -93,6 +107,10 @@ class Cues(unittest.TestCase):
         self.assertEqual(self.step(NOON), ("cue", "party"))        # over the message
         self.assertEqual(self.ring_writes(), [PARTY])
         self.assertIsNone(self.step(NOON + zshows.SHOW_S + 1))    # one show, and the turns wait their gap
+        for _ in range(3):                                         # a burst of sales: one party at a time
+            asyncio.run(self.clock.alert("mail", keep=True, text="{bell} ORDER JO", color="Lime", bell=True))
+        self.assertEqual(len(self.clock.cues), 1)
+        self.clock.cues.clear()
         asyncio.run(self.clock.alert("mail", keep=True, text="{bell} REPAIR SAM", color="RoyalBlue"))
         self.assertEqual(self.clock.cues, [])                      # no bell, no show
         self.assertEqual(zclock.icon_of(self.clock.unread.items[-1]), zrings.ENVELOPE)

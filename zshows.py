@@ -55,7 +55,7 @@ LOOK_S = 5
 WEATHER_EVERY_S = 30 * 60
 TEXT_LEN = 64          # shows.c keeps this many letters
 NUDGES = ((3600, "STRETCH", (255, 130, 0)), (7200, "WATER", (255, 30, 0)))  # ring 1 turns amber at 1 h, red at 2 h
-NUDGE_LATE_S = 15 * 60  # a nudge found later than this past its time (glanced was down) isn't played
+NUDGE_LATE_S = 15 * 60  # a nudge more than this past its time (its marker wasn't the newest then) isn't played
 COL_MS, WINDOW = 110, 25  # shows.c: the words move a column every 110 ms through 25 across the top half
 SHOWS = ("rainbow", "fire", "rain", "snow", "party", "aurora", "comets", "ripple")  # the firmware's 1..8
 ROUND = ("rainbow", "fire", "party", "aurora", "comets", "ripple")
@@ -265,6 +265,7 @@ class Rings:
         self.last_turn = None
         self.busy_at = 0.0                   # monotonic time the clock was last seen busy
         self.nudged = set()                  # (marker id, seconds) of the nudges already cued
+        self.first_seen = {}                 # marker id -> when this run first saw it running
 
     def switches(self):
         screens = getattr(self.source, "screens", None)
@@ -338,8 +339,13 @@ class Rings:
             self.failed = why
 
     def watch_focus(self, now):
-        """Cue the hyperfocus nudges (NUDGES) on the newest running started marker as it passes 1 and 2 hours."""
-        newest = marker.newest(self.clock.unread.items)
+        """Cue the hyperfocus nudges (NUDGES) on the newest running started marker as it passes 1 and 2 hours: only
+        one this run saw running before that time, so a glanced restart doesn't play one again, and a marker started
+        "an hour ago" doesn't nudge at once."""
+        running = [i for i in self.clock.unread.items if marker.running(i)]
+        for item in running:
+            self.first_seen.setdefault(item.get("id"), now)
+        newest = marker.newest(running)
         if not newest:
             return
         for after, word, rgb in NUDGES:
@@ -347,7 +353,7 @@ class Rings:
             due = newest["start"] + after
             if now >= due and key not in self.nudged:
                 self.nudged.add(key)
-                if now - due <= NUDGE_LATE_S:
+                if self.first_seen[newest.get("id")] < due and now - due <= NUDGE_LATE_S:
                     self.clock.cue(f"{word.lower()} at {after // 3600} h", [("show", "aurora"), ("words", (word, rgb))], now)
 
     async def play_cue(self, now, mono):
@@ -357,12 +363,13 @@ class Rings:
         if not cues or why_not(self.clock, now, cue=True) or mono < self.clock.rings_until:
             return None
         cue = cues[0]
-        kind, what = cue["steps"].pop(0)
+        kind, what = cue["steps"][0]
         if kind == "show":
             data, seconds, name = show_bytes(what), SHOW_S, what
         else:
             data, seconds, name = words_bytes(*what), text_seconds(what[0]), what[0]
         await self.clock._write(zclock.MSG_CHR, data)
+        cue["steps"].pop(0)  # only once it's on the clock: a write that failed is tried again next look
         self.clock.rings_until = mono + seconds
         self.clock.rings_playing = (name, now + seconds)
         log.info("%s: rings: %s (%s)", self.clock.name, name, cue["why"])

@@ -35,7 +35,8 @@ of stock's protocol:
   job fed from here (zrings.py): the agenda, how long, the weather and Claude's sessions. Then Claude's name
   tags stay off the messages (the sessions' lights show them) and so does ON BATTERY (the clock shows its own).
 - An alert with bell (an email rule with bell = true: a sale) cues the party show on the rings (zshows plays it
-  even over the message) and its message carries the drop-off box on 0.18.
+  even over the message; one at a time, however many sales come together) and its message carries the drop-off box
+  on 0.18. Only on a clock of its own: a mirror of a stock clock gets the message, not the bell.
 - On 0.18 or later (the running image's version is read over MCUmgr on every link) a message starts with its item's
   8x8 icon: a car on a pickup, a box on a drop-off, a pill on a check-in, an envelope on a text or an email, a calendar
   on an event, Claude's spark on a question; the agenda's entries get theirs in zrings.py.
@@ -877,7 +878,7 @@ class ZClock:
         the same text again counts up the item already there. With bell (a sale), the party show too. True once
         shown."""
         self.check_fields(fields)
-        if fields.get("bell"):
+        if fields.get("bell") and not any(c["why"] == "sale" for c in self.cues):
             self.cue("sale", [("show", SALE_SHOW)])
         if keep:
             item = self.unread.add({k: v for k, v in fields.items() if k != "strict"}, source, merge=True)
