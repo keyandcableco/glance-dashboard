@@ -32,8 +32,8 @@ class PatternPickups(unittest.TestCase):
     def test_scott_tomorrow_around(self):
         self.check("clock, Scott is gonna come tomorrow around five", "SCOTT", "5:00", "tomorrow")
 
-    def test_joey_in_about_an_hour(self):  # 2026-11-18: named "JOEY WHEATON'S GONNA IN ABOUT"
-        self.check("clock, Joey Wheaton's gonna pick up in about an hour", "JOEY WHEATON", "1h")
+    def test_toby_in_about_an_hour(self):  # 2026-11-18: named "TOBY HASK'S GONNA IN ABOUT"
+        self.check("clock, Toby Hask's gonna pick up in about an hour", "TOBY HASK", "1h")
 
     def test_dean_coming_at_3(self):
         self.check("clock, Dean's coming at 3", "DEAN", "3:00")
@@ -61,7 +61,7 @@ class PatternPickups(unittest.TestCase):
         self.check("clock, Sam's dropping off a Rhodes at 3:30pm", "SAM - RHODES", "3:30pm", kind="dropoff")
 
     def test_minutes_ignore_a_day(self):
-        self.check("clock, Joey's coming in about 10 minutes", "JOEY", "10m")
+        self.check("clock, Toby's coming in about 10 minutes", "TOBY", "10m")
 
     def test_clock_name(self):
         path, body, _ = said("clock, family, Sam is picking up at 2:30")
@@ -144,8 +144,8 @@ class Sync(unittest.TestCase):
         self.assertTrue(pickupsync.on_its_day(due, datetime.datetime(2026, 11, 19, 5, 30).timestamp()))
 
     def test_instrument_added(self):
-        self.assertEqual(pickupsync.with_instrument("JOEY WHEATON", {"instrument": "Korg SV-1"}, "pickup"),
-                         "JOEY WHEATON - KORG SV-1")
+        self.assertEqual(pickupsync.with_instrument("TOBY HASK", {"instrument": "Korg SV-1"}, "pickup"),
+                         "TOBY HASK - KORG SV-1")
         self.assertEqual(pickupsync.with_instrument("SAM - JUNO", {"instrument": "Roland Juno-106"}, "pickup"),
                          "SAM - JUNO")
         self.assertEqual(pickupsync.with_instrument("SAM", {"instrument": "Rhodes"}, "dropoff"), "SAM")

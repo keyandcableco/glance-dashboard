@@ -54,7 +54,7 @@ def tools(clock_names, checkin_names=()):
         tool("set_timer", "A timer or reminder: count down and alert when it's due.",
              {**WHEN, "label": {"type": "string", "description": "What it's for, or empty"}}),
         tool("add_pickup", "Someone is coming to pick something up (or drop by) at a time.",
-             {**WHEN, **DAY, "name": {"type": "string", "description": NAME + " e.g. SAM - JUNO, or JOEY WHEATON"}}),
+             {**WHEN, **DAY, "name": {"type": "string", "description": NAME + " e.g. SAM - JUNO, or TOBY HASK"}}),
         tool("add_dropoff", "Someone is coming to drop an instrument off (bring it in for repair) at a time.",
              {**WHEN, **DAY, "name": {"type": "string", "description": NAME + " e.g. SAM - RHODES"}}),
         tool("confirm_dropoff", "A drop-off that was expected has come in: 'Sam dropped off the Rhodes', "

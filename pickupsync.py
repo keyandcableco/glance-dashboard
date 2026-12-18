@@ -85,7 +85,7 @@ def on_its_day(due, now):
 
 
 def with_instrument(name, pickup, kind):
-    """'JOEY WHEATON' -> 'JOEY WHEATON - KORG SV-1' when the shop app matched the pickup to an instrument on
+    """'TOBY HASK' -> 'TOBY HASK - KORG SV-1' when the shop app matched the pickup to an instrument on
     the bench and the name doesn't say one yet (a drop-off's instrument isn't in yet)."""
     instrument = str(pickup.get("instrument") or "").strip()
     if kind != "pickup" or not instrument or " - " in name or not name:

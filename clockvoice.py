@@ -119,7 +119,7 @@ def name_and_day(label):
 
 
 # What's left of a pickup or drop-off sentence once the time and day are out, word by word: everything
-# here goes, so "Joey Wheaton's gonna pick up in about" is JOEY WHEATON. Never the first word (Will, Bill).
+# here goes, so "Toby Hask's gonna pick up in about" is TOBY HASK. Never the first word (Will, Bill).
 FILLER = {"is", "are", "was", "will", "would", "should", "could", "be", "gonna", "going", "to", "come", "comes",
           "coming", "came", "in", "by", "over", "back", "pick", "picks", "picking", "picked", "up", "pickup",
           "pickups", "here", "there", "stop", "stops", "stopping", "swing", "swinging", "show", "showing", "due",
@@ -138,7 +138,7 @@ ARTICLE = {"the", "his", "her", "their", "a", "an", "my", "some", "its"}
 
 
 def who_and_what(rest):
-    """'joey wheaton's gonna pick up about' -> 'JOEY WHEATON'; 'sam is picking up the juno' -> 'SAM - JUNO'."""
+    """'toby hask's gonna pick up about' -> 'TOBY HASK'; 'sam is picking up the juno' -> 'SAM - JUNO'."""
     rest = re.sub(r"[,.;:!?]", " ", rest)
     rest = re.sub(r"'(?:s|ll|re)\b(?=\s+(?:gonna|going|coming|come|picking|pick|be|here|stopping|stop|swinging|"
                   r"swing|showing|show|due|about|supposed|planning|dropping|drop|bringing|bring|probably)\b)", "", rest)
