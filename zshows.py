@@ -16,6 +16,7 @@ it lasts; else the lines that fit the moment, taking turns, each short enough to
 The words source's (the GTD Today item) stays on the matrix in the middle and is no longer on the rings. The shows go round rainbow, fire, party, aurora, comets and ripple. Rain and snow play
 only while it rains or snows where the [forecast] section says (NWS's hourly short forecast, or
 Open-Meteo's weather code, read every WEATHER_EVERY_S while the screensaver is on): then every other show.
+With the GTD item on the matrix, the plain round's show is the item's own (todo.py: its project, words, urgency).
 
 Days and words of their own (slice 1e): on a holiday (with the panel's Animation switch on, as stock's holiday
 animation) its show takes the place of the round, and its greeting joins the words; in the shop's open hours
@@ -50,6 +51,7 @@ import forecast
 import marker
 import pickups
 import ringwords
+import todo
 import zclock
 import zrings
 
@@ -462,6 +464,16 @@ class Rings:
             said.append((line, zclock.rgb(FORECAST_COLOR)) if line else None)
         return [s for s in said if s]
 
+    def todo_show(self, now):
+        """The show that fits the GTD item on the matrix now (todo.show_for: its project, keywords, urgency), or None
+        when none is on it or config.toml's [todo] has nothing for it."""
+        clock = self.clock
+        item = clock.gtd_current(now) if getattr(clock, "gtd", False) else None
+        if item is None or clock.is_hidden(clock.gtd_item(now)):
+            return None
+        show = todo.show_for(item, todo.today_of(now), getattr(clock, "todo_cfg", None))
+        return show if show in ROUND else None
+
     async def fetch_shop(self, http, now):
         """Read the shop app's clock, orders and schedule every SHOP_EVERY_S, if the clock has one ([shop_app] url).
         One it can't reach isn't asked the rest this time round. watch runs it beside the steps, never holding them."""
@@ -584,6 +596,8 @@ class Rings:
         else:
             day = holiday(datetime.date.fromtimestamp(now)) if self.switch("animation") else None
             what = pick(turn, shows_on, bool(said), self.wet(now) if shows_on else None, day and day[0])
+            if what and what[0] == "show" and what[1] in ROUND and not day:  # the plain round's slot, not the weather's or a holiday's
+                what = ("show", self.todo_show(now) or what[1])
             words = said[self.words_turn % len(said)] if what == ("words",) else None
             if words:
                 self.words_turn += 1

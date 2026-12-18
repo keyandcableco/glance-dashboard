@@ -115,6 +115,22 @@ pause_minutes = 10
 # quiet_hours = [23, 4]
 # brightness = "max"             # the rings: "max", 0..254, or "auto" (the clock's light sensor, as at boot)
 
+# The GTD item on the matrix (gtd = true) can colour and steer the rings by its project (todo.py). The tables are
+# yours: project tags as `gtd today` prints them. colors are stock colour names (the message and the to-do ring);
+# shows are one of rainbow, fire, party, aurora, comets, ripple, played in the show slot (an overdue or 1-Now item
+# plays urgent_show); keywords pick a show from words in the title or a place tag, before the project does. On
+# firmware 0.20 the outer ring is also painted under the agenda: the project's colour at `dim` strength, breathing
+# when calm, pulsing when due today or 1-Now, moving when a "step K of N" note says it is under way, and a warning
+# colour pulsing when overdue. Left out, the item keeps one colour and the plain round of shows.
+# [clocks.shop.todo]
+# colors = { Repairs = "DarkOrange", Business = "Indigo", Home = "Aqua" }
+# shows = { Repairs = "fire", Business = "ripple", Home = "aurora" }
+# keywords = { comets = ["ship", "pickup", "errand"], ripple = ["pay"] }
+# urgent_show = "fire"            # "" for none
+# urgent_when = ["overdue", "1-now"]
+# overdue_color = "MediumVioletRed"
+# dim = 0.33
+
 # A clock on our own firmware can also be a [clocks.<name>] of its own, with kind = "zephyr" and the same
 # sources (mail, texts, calendar, nudges, forecast, words) and options as above. On its rings, besides the
 # shows and words: on a holiday (Animation screen on) its show and greeting; with the Forecast screen on, a

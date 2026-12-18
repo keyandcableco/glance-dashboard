@@ -1259,6 +1259,7 @@ async def main():
             clock.shop_url = cfg.get("shop_app", {}).get("url")
             clock.brightness = zclock.brightness_byte(name, c.get("brightness"))
             clock.forecast_cfg = c.get("forecast")
+            clock.todo_cfg = c.get("todo")
             if "mail" in c:
                 watchers["mail"] = lambda clock=clock, c=c: mailwatch.watch(clock, c["mail"])
             if "texts" in c:
@@ -1313,6 +1314,7 @@ async def main():
         owner.mirrors.append(mirror)
         mirror.brightness = zclock.brightness_byte(name, m.get("brightness"))
         mirrors.append(mirror)
+        mirror.todo_cfg = m.get("todo") or cfg["clocks"][owner.name].get("todo")
         # light shows and words round the rings, by the shown clock's Screensaver and Words switches; its weather
         weather = m.get("forecast") or cfg["clocks"][owner.name].get("forecast")
         watchers = {"connection": mirror.keep_connected, "messages": mirror.sync_loop,

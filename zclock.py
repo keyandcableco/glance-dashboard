@@ -23,6 +23,7 @@ of stock's protocol:
   laptop pop-up button does (glanced's act): a check-in's Took it, a due pickup's Picked up, a drop-off's
   Arrived, Dismiss for the rest. One with no button to press (a timer not yet rung, the GTD item) is only
   hidden until it changes.
+- The GTD item's colour follows its project, and on 0.20 the outer ring is painted under the agenda for it (todo.py).
 - Alerts not kept (answers like "MEDS DONE") show as a message for TRANSIENT_S, then go. A repeat about an item
   that's on the clock ("MEDS NOW" every 10 min) brings that item's message to the front with its sound instead,
   so a press then answers the item.
@@ -72,6 +73,7 @@ import claudeask
 import desktop
 import marker
 import pickups
+import todo
 import unread
 import zrings
 from glance import clock_text, pb
@@ -401,9 +403,9 @@ async def held_link(addr):
     return addr
 
 
-async def gtd_today():
-    """The open items' titles on Greg's GTD today list (gtd today), in GTD_SECTIONS order; none before
-    today's list is made."""
+async def gtd_today_items():
+    """The open items on Greg's GTD today list (gtd today), in GTD_SECTIONS order, each as todo.entry keeps it (title,
+    `what` project tags, when_tag, on_day, where, note); none before today's list is made."""
     proc = await asyncio.create_subprocess_exec(str(GTD), "today", "--json", stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.DEVNULL)
     try:
@@ -418,7 +420,12 @@ async def gtd_today():
     if day.get("day") != datetime.date.today().isoformat():
         return []
     sections = {s.get("key"): s.get("items") or [] for s in day.get("sections") or []}
-    return [i["title"] for key in GTD_SECTIONS for i in sections.get(key, []) if not i.get("done_at") and i.get("title")]
+    return [todo.entry(i) for key in GTD_SECTIONS for i in sections.get(key, []) if not i.get("done_at") and i.get("title")]
+
+
+async def gtd_today():
+    """The titles of gtd_today_items."""
+    return [i["title"] for i in await gtd_today_items()]
 
 
 class ZClock:
@@ -430,7 +437,8 @@ class ZClock:
         self.quiet_hours = tuple(quiet_hours)
         self.owner = owner               # a mirror's: the clock whose list and alerts it shows
         self.gtd = gtd
-        self.gtd_titles = []
+        self.gtd_items = []              # the open GTD items (todo.entry), in turn on the matrix
+        self.todo_cfg = None             # [clocks.<name>.todo]: project colours and shows (todo.py)
         self.client = None
         self.ready = False               # linked, and the clock's messages put right (start_fresh)
         self.lock = asyncio.Lock()
@@ -628,12 +636,28 @@ class ZClock:
             self.ids[item["id"]] = self.new_id()
         return self.ids[item["id"]]
 
-    def gtd_item(self, now):
-        """The GTD today list's open item whose turn it is, as an item for the clock, or None."""
-        if not self.gtd_titles:
+    @property
+    def gtd_titles(self):
+        return [i["title"] for i in self.gtd_items]
+
+    @gtd_titles.setter
+    def gtd_titles(self, titles):  # titles alone: items with no project, day or note
+        self.gtd_items = [todo.entry({"title": t}) for t in titles]
+
+    def gtd_current(self, now):
+        """The GTD today list's open item whose turn it is (the one on the matrix), or None."""
+        if not self.gtd_items:
             return None
-        title = self.gtd_titles[int(now // GTD_TURN_S) % len(self.gtd_titles)]
-        return {"id": "gtd", "kind": "gtd", "text": f"TO DO: {title}", "color": GTD_COLOR, "time": 0}
+        return self.gtd_items[int(now // GTD_TURN_S) % len(self.gtd_items)]
+
+    def gtd_item(self, now):
+        """The GTD today list's open item whose turn it is, as an item for the clock, or None. Its colour follows its
+        project (config.toml's [todo])."""
+        current = self.gtd_current(now)
+        if current is None:
+            return None
+        color = todo.color_name(current, self.todo_cfg, GTD_COLOR)
+        return {"id": "gtd", "kind": "gtd", "text": f"TO DO: {current['title']}", "color": color, "time": 0}
 
     def listed(self, now):
         """The unread list, the GTD item, and Claude's questions (on 0.14 the sessions feed shows those)."""
@@ -868,13 +892,13 @@ class ZClock:
             log.info("%s: %r not shown here: %s", self.name, fields.get("text"), str(e) or type(e).__name__)
 
     async def gtd_loop(self):
-        """Keep gtd_titles: Greg's GTD today list, read every GTD_EVERY_S."""
+        """Keep gtd_items: Greg's GTD today list, read every GTD_EVERY_S."""
         failed = None
         while True:
             try:
-                titles = await gtd_today()
-                if titles != self.gtd_titles:
-                    self.gtd_titles = titles
+                items = await gtd_today_items()
+                if items != self.gtd_items:
+                    self.gtd_items = items
                     self.changed.set()
                 failed = None
             except Exception as e:  # the Pi away, gtd missing: keep the last list

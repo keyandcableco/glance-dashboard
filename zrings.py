@@ -37,6 +37,7 @@ import deliveries
 import forecast
 import marker
 import shopapp
+import todo
 
 UUID = "3c0a1f{:02x}-6d2e-4b8a-9c1d-5e7f8a9b0c1d"
 AGENDA_CHR, SESSIONS_CHR, RINGS_CHR = UUID.format(0x71), UUID.format(0x81), UUID.format(0x91)
@@ -70,6 +71,7 @@ ORDER = {ERROR: 0, WAITING: 1, WAITING_SEEN: 2, RUNNING: 3, DONE: 4}
 
 CLOCK_IN_EVERY_S = 120     # the shop app's clock-in is asked this often
 PAINT_EVERY_S = 10 * 60    # rings.c gives a ring back 30 minutes after its last paint
+TODO_FROM = (0, 20, 0)      # the firmware that paints a ring under its job (rings.c PAINT_UNDER)
 PAINT_RETRY_S = 60         # a paint that failed is tried again after this
 FORECAST_RETRY_S = 120     # a forecast fetch that failed is tried again after this
 PAINT_MTU = 150            # a paint is 147 bytes and the firmware takes no long writes: it needs this ATT MTU
@@ -427,19 +429,22 @@ class Feed:
         self.clocked_in, self.clock_in_at = 0, 0.0
         self.hours, self.hours_at = [], 0.0
         self.painted, self.painted_at = None, 0.0
+        self.todo_retry_at = 0.0
+        self.todo_painted, self.todo_at = None, 0.0  # the to-do ring: (mode, colours) last painted, and when
         self.paint_retry_at = 0.0
         self.failed = {}  # what -> the last reason logged, so a lasting fault is logged once
 
     def reset(self):
         """A new link: the clock kept none of it (agenda.c), or it's stale: everything is sent again."""
         self.agenda.reset()
-        self.lights_sent = self.start_sent = self.painted = None
-        self.paint_retry_at = 0.0
+        self.lights_sent = self.start_sent = self.painted = self.todo_painted = None
+        self.paint_retry_at = self.todo_retry_at = 0.0
 
     def json(self):
         """For the panel's /status: what the feeds last sent."""
         return {"agenda": len(self.agenda.sent), "lights": [[m, n] for m, n in self.lights_sent or []],
-                "how_long": self.start_sent, "weather": self.painted is not None, "failing": sorted(self.failed)}
+                "how_long": self.start_sent, "weather": self.painted is not None,
+                "todo": self.todo_painted is not None, "failing": sorted(self.failed)}
 
     def problem(self, what, e):
         why = str(e) or type(e).__name__
@@ -470,7 +475,7 @@ class Feed:
             self.ok("session lights")
         except Exception as e:
             self.problem("session lights", e)
-        for what, part in (("how long", self.how_long), ("weather ring", self.weather)):
+        for what, part in (("how long", self.how_long), ("weather ring", self.weather), ("to-do ring", self.todo_ring)):
             try:
                 await part(now, http)
             except ConnectionError:
@@ -530,3 +535,43 @@ class Feed:
             except Exception as e:
                 self.paint_retry_at = now + PAINT_RETRY_S
                 self.problem("weather ring", e)
+
+    def todo_wanted(self, now):
+        """(mode, 48 colours) for the to-do ring now, or None when it should be dark: before 0.20 (it can't paint under
+        a ring's job), in quiet hours, on battery, or with no to-do on the matrix."""
+        clock = self.clock
+        if getattr(clock, "version", ()) < TODO_FROM or not getattr(clock, "gtd", False):
+            return None
+        if clock.in_quiet_hours(now) or getattr(clock, "power", None) == "battery":
+            return None
+        item = clock.gtd_current(now)
+        return todo.ring_paint(item, todo.today_of(now), getattr(clock, "todo_cfg", None)) if item else None
+
+    async def todo_ring(self, now, http=None):
+        """The to-do ring: the outer ring painted under the agenda and the seconds dot (PAINT_UNDER), in the colour of
+        the GTD item on the matrix and a mode for its urgency (todo.py). Painted again when the item changes and
+        before the firmware gives the ring back; given back (mode 0) once nothing is wanted. On a firmware before
+        0.20 nothing is sent at all."""
+        want = self.todo_wanted(now)
+        if want is None and self.todo_painted is None:
+            return
+        if now < self.todo_retry_at:
+            return
+        if want == self.todo_painted and now - self.todo_at < PAINT_EVERY_S:
+            return
+        mtu = link_mtu(self.clock.client)
+        if mtu < PAINT_MTU:
+            self.problem("to-do ring", f"the link's MTU is {mtu}; a paint needs {PAINT_MTU}")
+            return
+        try:
+            if want is None:
+                await self.clock._write(RINGS_CHR, bytes([1, todo.TODO_RING, 0]))
+            else:
+                await self.clock._write(RINGS_CHR, paint_bytes(todo.TODO_RING, want[1], want[0] | todo.UNDER))
+            self.todo_painted, self.todo_at = want, now
+            self.ok("to-do ring")
+        except ConnectionError:
+            raise
+        except Exception as e:
+            self.todo_retry_at = now + PAINT_RETRY_S
+            self.problem("to-do ring", e)
