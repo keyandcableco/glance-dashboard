@@ -64,6 +64,8 @@ class Pieces(unittest.TestCase):
         show = lambda cfg=CFG, **kw: todo.show_for(item(**kw), TODAY, cfg)  # noqa: E731
         self.assertEqual(show(what=["Repairs"], when="3-Soon"), "fire")
         self.assertEqual(show(what=["Business"]), "ripple")
+        self.assertEqual(show(cfg={"shows": {"Repairs": "Fire"}, "urgent_show": "Fire"}, what=["Repairs"]), "fire")
+        self.assertEqual(show(cfg={"urgent_show": "Fire"}, day="2026-12-01"), "fire")
         self.assertEqual(show(what=["Home"]), "aurora")
         self.assertEqual(show(title="Ship the Kurzweil", what=["Repairs"]), "comets")   # a keyword beats the project
         self.assertEqual(show(title="Pickup at 11", what=["Business"]), "comets")
@@ -104,9 +106,9 @@ class Pieces(unittest.TestCase):
         mode, leds = todo.ring_paint(item(what=["Repairs"], note="step 1 of 3: a"), TODAY, CFG)
         self.assertEqual(mode, todo.MOVING)                                              # a head with a tail, so it can turn
         self.assertEqual(max(leds[0]), max(todo.ring_leds(todo.MOVING, full)[0]))
-        self.assertGreater(sum(leds[0]), sum(leds[todo.TAIL // 2]))
-        self.assertGreater(sum(leds[todo.TAIL // 2]), sum(leds[30]))
-        self.assertEqual(leds[30], leds[47])
+        self.assertGreater(sum(leds[47]), sum(leds[48 - todo.TAIL // 2]))         # the tail trails the head, which turns up
+        self.assertGreater(sum(leds[48 - todo.TAIL // 2]), sum(leds[30]))
+        self.assertEqual(leds[30], leds[1])                                      # nothing ahead of it
 
 
 class TheList(unittest.TestCase):
@@ -336,6 +338,24 @@ class TheRing(unittest.TestCase):
         self.feed.reset()
         self.ring(NOON + 5)
         self.assertEqual(len(self.paints()), 2)
+
+    def test_a_new_link_in_quiet_hours_gives_back_what_was_left_painted(self):
+        self.ring(NOON)
+        self.feed.reset()                                                        # the link dropped; the firmware kept the paint
+        self.fw.services.mtu = 23                                                # giving back needs no long write
+        self.ring(NOON + 11.5 * 3600)
+        self.assertEqual(self.paints()[-1], bytes([1, 0, 0]))
+        self.clock.version = (0, 19, 1)
+        self.feed.reset()
+        self.fw.writes.clear()
+        self.ring(NOON + 11.5 * 3600 + 5)
+        self.assertEqual(self.paints(), [])                                      # an old firmware is never written to
+
+    def test_a_pressed_item_leaves_the_ring_too(self):
+        self.ring(NOON)
+        self.clock.hidden["gtd"] = self.clock.gtd_item(NOON)
+        self.ring(NOON + 5)
+        self.assertEqual(self.paints()[-1], bytes([1, 0, 0]))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""The GTD item on the matrix, and what the rings make of it (Greg, 2026-12-18: "Have Ernie build it").
+"""The GTD item on the matrix, and what the rings make of it.
 
 Three things hang off the item that is on the matrix now (zclock.ZClock.gtd_current, the same turn formula as the
 message): its message colour follows its project; zshows plays a light show that fits it in the show slot; and on
@@ -97,12 +97,13 @@ def show_for(item, today, cfg):
     when = [str(w).lower() for w in when] if isinstance(when, (list, tuple)) else list(URGENT_WHEN)
     if urgent and (("overdue" in when and urgency(item, today) == "overdue") or
                    ("1-now" in when and (item.get("when_tag") or "").lower().startswith("1-"))):
-        return urgent
+        return str(urgent).lower()
     text = " ".join([item.get("title") or "", *(item.get("where") or [])]).lower()  # "Errands" counts as a word
     for show, words in _lower(cfg.get("keywords")).items():
         if isinstance(words, (list, tuple)) and any(str(w).lower() in text for w in words):
-            return show
-    return _lower(cfg.get("shows")).get((project_of(item, cfg) or "").lower())
+            return str(show).lower()
+    show = _lower(cfg.get("shows")).get((project_of(item, cfg) or "").lower())
+    return show.lower() if isinstance(show, str) else None
 
 
 def ring_look(item, today, cfg):
@@ -127,7 +128,8 @@ def ring_leds(mode, rgb, dim=DIM):
     scale = lambda k: tuple(int(round(c * dim * k)) for c in rgb)  # noqa: E731
     if mode != MOVING:
         return [scale(1)] * 48
-    return [scale(max(BASE, 1 - i / TAIL)) for i in range(48)]
+    # the firmware turns the paint towards higher lights, so the tail trails behind the head at light 0 (47, 46 ...)
+    return [scale(max(BASE, 1 - ((48 - i) % 48) / TAIL)) for i in range(48)]
 
 
 def ring_paint(item, today, cfg):

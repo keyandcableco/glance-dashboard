@@ -637,7 +637,7 @@ class ZClock:
         return self.ids[item["id"]]
 
     @property
-    def gtd_titles(self):
+    def gtd_titles(self):  # a new list each time: assign it, don't change it in place
         return [i["title"] for i in self.gtd_items]
 
     @gtd_titles.setter
